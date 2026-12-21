@@ -37,6 +37,24 @@ Ctrl+E        switch workspace    q       quit
 """
 
 
+# Lists and free text: a subsequence would match almost any of them, so they keep substring matching.
+SUBSTRING_COLUMNS = {"PORTS", "NOTE", "BANNER", "DATA"}
+
+
+def _matches(query: str, columns: tuple[str, ...], values: tuple[str, ...]) -> bool:
+    """nihil-history's fuzzy search: each query word is an ordered subsequence of one field."""
+
+    def subsequence(word: str, field: str) -> bool:
+        chars = iter(field)
+        return all(char in chars for char in word)
+
+    return all(
+        any(word in value.lower() if column in SUBSTRING_COLUMNS else subsequence(word, value.lower())
+            for column, value in zip(columns, values))
+        for word in query.lower().split()
+    )
+
+
 class DetailScreen(ModalScreen[None]):
     """Full text of a row: notes such as NSE output span many lines."""
 
@@ -212,8 +230,7 @@ class NihilDbTUI(App[None]):
         """Show the loaded rows of tab, filtered by the search when it is the active tab."""
         columns, rows = self._data[tab]
         if self._query and tab == self._search_tab:
-            needle = self._query.lower()
-            rows = [row for row in rows if any(needle in value.lower() for value in row[1])]
+            rows = [row for row in rows if _matches(self._query, columns, row[1])]
         table = self.query_one(f"#{tab}_table", DataTable)
         cursor = table.cursor_row
         table.clear(columns=True)

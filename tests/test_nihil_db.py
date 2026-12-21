@@ -457,6 +457,17 @@ def test_import_nessus(db_home):
         import_nessus(str(bad))
 
 
+def test_tui_search_is_fuzzy_on_short_fields_only():
+    from nihil_db.tui import _matches
+
+    columns, row = ("IP", "HOSTNAME", "PORTS", "NOTE"), ("10.0.0.5", "dc01.NORTH.local", "443,5985", "aad3b435 seen")
+    assert _matches("dc nrth", columns, row)  # every word is a subsequence of one field
+    assert not _matches("dc south", columns, row)
+    assert _matches("598 b435", columns, row)  # substrings of the port list and of the note
+    assert not _matches("445", columns, row)  # no subsequence across the port list
+    assert not _matches("ad35", columns, row)  # nor across free text
+
+
 def test_tui_browse_search_detail_delete(db_home):
     import asyncio
 
