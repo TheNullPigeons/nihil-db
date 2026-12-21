@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 authors = [{ name = "TheNullPigeons" }]
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 [project.scripts]
 nihil-db = "nihil_db.cli:app"
