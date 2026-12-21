@@ -1,0 +1,216 @@
+"""Import BloodHound collector output (SharpHound, bloodhound-python, rusthound, BashHound-CE).
+
+BloodHound knows computers by name, never by IP: each computer is matched to a known host by
+name, or resolved through the system resolver, and its AD facts become a `bloodhound` note.
+"""
+
+from __future__ import annotations
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+import socket
+import zipfile
+from pathlib import Path
+
+from sqlalchemy import select
+
+from nihil_db.db import get_session
+from nihil_db.models import Host
+from nihil_db.services import merge_roles, require_workspace, upsert_host, upsert_note
+
+
+def _load(paths: list[str]) -> dict[str, list[dict]]:
+    """{meta.type: objects} from zips, directories and .json files."""
+    blobs: list[tuple[str, bytes]] = []
+    for raw in paths:
+        path = Path(raw)
+        if path.is_dir():
+            blobs += [(str(p), p.read_bytes()) for p in sorted(path.glob("*.json"))]
+        elif zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as archive:
+                blobs += [(f"{path}:{n}", archive.read(n)) for n in archive.namelist() if n.lower().endswith(".json")]
+        elif path.is_file():
+            blobs.append((str(path), path.read_bytes()))
+        else:
+            raise FileNotFoundError(f"No such file or directory: {path}")
+    by_type: dict[str, list[dict]] = {}
+    for name, blob in blobs:
+        try:
+            document = json.loads(blob.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"{name} is not JSON: {exc}") from exc
+        kind = (document.get("meta") or {}).get("type") if isinstance(document, dict) else None
+        if kind and isinstance(document.get("data"), list):
+            by_type.setdefault(kind.lower(), []).extend(o for o in document["data"] if isinstance(o, dict))
+    if not by_type:
+        raise ValueError("No BloodHound data found (expected collector .zip or *.json with a meta.type).")
+    return by_type
+
+
+def computer_name(props: dict) -> str | None:
+    """The computer's FQDN. Some collectors (BashHound-CE dev) put the SPN list, joined with |,
+    in front of the name: keep the last entry that is not an SPN."""
+    for key in ("dnshostname", "name"):
+        parts = [p.strip() for p in str(props.get(key) or "").split("|") if p.strip() and "/" not in p]
+        if parts:
+            return parts[-1]
+    sam = str(props.get("samaccountname") or "").rstrip("$")
+    domain = props.get("domain")
+    return f"{sam}.{domain}" if sam and domain else (sam or None)
+
+
+def _sids(objects: list) -> list[str]:
+    sids = []
+    for item in objects or []:
+        if isinstance(item, dict):
+            sid = item.get("ObjectIdentifier") or item.get("UserSID") or item.get("MemberId")
+            if sid:
+                sids.append(sid)
+        elif isinstance(item, str):
+            sids.append(item)  # legacy collectors list SPN strings or SIDs directly
+    return sids
+
+
+def _sessions(computer: dict) -> list[str]:
+    sids: list[str] = []
+    for key in ("Sessions", "PrivilegedSessions", "RegistrySessions"):
+        section = computer.get(key)
+        results = section.get("Results") if isinstance(section, dict) else section
+        sids += [r.get("UserSID") for r in results or [] if isinstance(r, dict) and r.get("UserSID")]
+    return sids
+
+
+def _local_admins(computer: dict) -> list[str]:
+    legacy = computer.get("LocalAdmins")
+    if isinstance(legacy, dict):
+        return _sids(legacy.get("Results"))
+    sids: list[str] = []
+    for group in computer.get("LocalGroups") or []:
+        if str(group.get("Name", "")).upper().startswith("ADMINISTRATORS"):
+            sids += _sids(group.get("Results"))
+    return sids
+
+
+def _is_dc(computer: dict) -> bool:
+    return bool(computer.get("IsDC") or (computer.get("Properties") or {}).get("isdc"))
+
+
+def _computer_note(computer: dict, name: str, names: dict[str, str]) -> str:
+    props = computer.get("Properties") or {}
+
+    def label(sids: list[str]) -> str:
+        return ", ".join(dict.fromkeys(names.get(sid, sid) for sid in sids))
+
+    lines = [f"{name} (domain {props.get('domain') or '?'})"]
+    if props.get("operatingsystem"):
+        lines.append(f"os: {props['operatingsystem']}")
+    if _is_dc(computer):
+        lines.append("domain controller")
+    elif props.get("unconstraineddelegation"):
+        lines.append("unconstrained delegation")  # every DC has it; on anything else it is a finding
+    if computer.get("AllowedToDelegate"):
+        lines.append("constrained delegation to: " + label(_sids(computer["AllowedToDelegate"])))
+    if props.get("enabled") is False:
+        lines.append("disabled")
+    if props.get("haslaps") is not None:
+        lines.append(f"LAPS: {'yes' if props['haslaps'] else 'no'}")
+    if sessions := _sessions(computer):
+        lines.append("sessions: " + label(sessions))
+    if admins := _local_admins(computer):
+        lines.append("local admins: " + label(admins))
+    if props.get("description"):
+        lines.append(f"description: {props['description']}")
+    return "\n".join(lines)
+
+
+def _domain_note(users: list[dict], domain: str) -> str | None:
+    def flagged(flag: str) -> list[str]:
+        return sorted(
+            p["name"] for p in (u.get("Properties") or {} for u in users)
+            if p.get(flag) and p.get("enabled") is not False and str(p.get("domain", "")).upper() == domain.upper()
+            and p.get("name") and not str(p["name"]).upper().startswith("KRBTGT@")
+        )
+
+    lines = []
+    if roastable := flagged("hasspn"):
+        lines.append("kerberoastable: " + ", ".join(roastable))
+    if asrep := flagged("dontreqpreauth"):
+        lines.append("AS-REP roastable: " + ", ".join(asrep))
+    if unconstrained := flagged("unconstraineddelegation"):
+        lines.append("users with unconstrained delegation: " + ", ".join(unconstrained))
+    return "\n".join([f"domain {domain}"] + lines) if lines else None
+
+
+def _resolve(name: str) -> str | None:
+    try:
+        return socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)[0][4][0]
+    except (OSError, UnicodeError):
+        return None
+
+
+def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
+    """Attach each computer's AD facts to its host. Unknown names are resolved (resolve=True) or skipped."""
+    data = _load(paths)
+    computers = data.get("computers", [])
+    users = data.get("users", [])
+    names = {
+        o.get("ObjectIdentifier"): (o.get("Properties") or {}).get("name")
+        for kind in ("users", "groups", "computers") for o in data.get(kind, [])
+    }
+    names = {sid: name for sid, name in names.items() if sid and name}
+    for computer in computers:  # computer SIDs read better as their FQDN
+        if name := computer_name(computer.get("Properties") or {}):
+            names[computer.get("ObjectIdentifier")] = name
+
+    # Enterprise CAs name the server they run on: that host gets the ADCS role.
+    ca_hosts = {
+        str(p.get("dnshostname") or "").lower()
+        for p in ((ca.get("Properties") or {}) for ca in data.get("enterprisecas", []))
+    } - {""}
+    workspace = require_workspace()
+    matched = resolved = unresolved = 0
+    with get_session(write=True) as session:
+        known: dict[str, Host] = {}
+        for host in session.scalars(select(Host).where(Host.workspace_id == workspace.id)):
+            for host_name in (host.hostname or "").split(","):
+                host_name = host_name.strip().lower()
+                if host_name:
+                    known.setdefault(host_name, host)
+                    known.setdefault(host_name.split(".")[0], host)  # short name, as nxc reports it
+        pending = [
+            n for n in (computer_name(c.get("Properties") or {}) for c in computers)
+            if n and n.lower() not in known and n.lower().split(".")[0] not in known
+        ]
+        addresses: dict[str, str | None] = {}
+        if resolve and pending:
+            # A few lookups at once: ~3x faster than serial on big domains, while 32 at once
+            # overwhelmed a local stub resolver (7x slower than serial when measured).
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                addresses = dict(zip(pending, pool.map(_resolve, pending)))
+        for computer in computers:
+            name = computer_name(computer.get("Properties") or {})
+            if not name:
+                continue
+            host = known.get(name.lower()) or known.get(name.lower().split(".")[0])
+            if host is not None:
+                matched += 1
+                host = upsert_host(session, workspace.id, host.ip, hostname=name)
+            else:
+                ip = addresses.get(name)
+                if ip is None:
+                    unresolved += 1
+                    continue
+                resolved += 1
+                host = upsert_host(session, workspace.id, ip, hostname=name)
+            props = computer.get("Properties") or {}
+            roles = ",".join(r for r, present in (("DC", _is_dc(computer)), ("ADCS", name.lower() in ca_hosts)) if present)
+            if roles:
+                host.roles = merge_roles(host.roles, roles)
+            if props.get("operatingsystem"):
+                host.operating_system = props["operatingsystem"]  # AD's OS beats scanner guesses
+            session.flush()
+            upsert_note(session, workspace.id, host.id, None, "bloodhound", _computer_note(computer, name, names))
+            if _is_dc(computer) and props.get("domain") and (note := _domain_note(users, props["domain"])):
+                upsert_note(session, workspace.id, host.id, None, "bloodhound.domain", note)
+        session.commit()
+    return {"matched": matched, "resolved": resolved, "unresolved": unresolved, "computers": len(computers)}

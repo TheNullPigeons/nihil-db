@@ -1,0 +1,340 @@
+"""Interactive browser for the active workspace (ndbt / ndbtf), in the style of nihil-history's nhit."""
+
+from __future__ import annotations
+
+from rich.text import Text
+from textual import on
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Container, Horizontal, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Button, DataTable, Footer, Header, Input, Label, OptionList, Static, TabbedContent, TabPane
+
+from nihil_db.services import (
+    MissingWorkspaceError,
+    current_workspace_name,
+    hosts_list,
+    hosts_remove,
+    notes_list,
+    notes_remove,
+    require_workspace,
+    scope_checker,
+    services_list,
+    services_remove,
+    workspace_list,
+    workspace_use,
+)
+
+TABS = ("hosts", "services", "notes")
+HELP = """\
+1-3 / F1-F3   switch tab          h / l   previous / next tab
+j / k         next / previous row g / G   first / last row
+/             search this tab     Esc     close search
+Enter         details             y       copy IP (ip:port on services)
+d             delete row          r       refresh
+Ctrl+E        switch workspace    q       quit
+"""
+
+
+class DetailScreen(ModalScreen[None]):
+    """Full text of a row: notes such as NSE output span many lines."""
+
+    BINDINGS = [Binding("escape,enter,q", "dismiss", "Close")]
+    CSS = """
+    DetailScreen { align: center middle; }
+    DetailScreen > VerticalScroll {
+      width: 90%; height: auto; max-height: 90%;
+      border: round $accent; background: $panel; padding: 0 1;
+    }
+    """
+
+    def __init__(self, title: str, body: str) -> None:
+        super().__init__()
+        self._title, self._body = title, body
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll():
+            yield Label(Text(self._title, style="bold"))
+            yield Static(Text(self._body))  # Text: scanned data must not be parsed as markup
+
+
+class ConfirmScreen(ModalScreen[bool]):
+    BINDINGS = [Binding("y", "answer(True)", "Yes"), Binding("n,escape", "answer(False)", "No")]
+    CSS = """
+    ConfirmScreen { align: center middle; }
+    ConfirmScreen > Container {
+      width: 60; height: auto; border: round $error; background: $panel; padding: 0 1;
+    }
+    ConfirmScreen Horizontal { height: auto; }
+    """
+
+    def __init__(self, question: str) -> None:
+        super().__init__()
+        self._question = question
+
+    def compose(self) -> ComposeResult:
+        with Container():
+            yield Label(Text(self._question))
+            with Horizontal():
+                yield Button("Yes (y)", id="yes", variant="error")
+                yield Button("No (n)", id="no")
+
+    def action_answer(self, value: bool) -> None:
+        self.dismiss(value)
+
+    @on(Button.Pressed)
+    def _pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "yes")
+
+
+class WorkspaceScreen(ModalScreen[str | None]):
+    BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
+    CSS = """
+    WorkspaceScreen { align: center middle; }
+    WorkspaceScreen > OptionList { width: 50; height: auto; max-height: 20; border: round $accent; }
+    """
+
+    def compose(self) -> ComposeResult:
+        current = current_workspace_name()
+        yield OptionList(*(("* " if ws.name == current else "  ") + ws.name for ws in workspace_list()))
+
+    @on(OptionList.OptionSelected)
+    def _selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(str(event.option.prompt)[2:])
+
+
+class NihilDbTUI(App[None]):
+    TITLE = "nihil-db"
+    BINDINGS = [
+        Binding("q", "quit", "Quit"),
+        Binding("r", "refresh", "Refresh"),
+        Binding("ctrl+e", "workspace", "Workspace"),
+        Binding("1,f1", "tab('hosts')", "Hosts"),
+        Binding("2,f2", "tab('services')", "Services"),
+        Binding("3,f3", "tab('notes')", "Notes"),
+        Binding("y", "copy", "Copy"),
+        Binding("d", "delete", "Delete"),
+        Binding("/", "search", "Search"),
+        Binding("?", "help", "Help"),
+        Binding("escape", "close_search", show=False),
+        Binding("j", "move(1)", show=False),
+        Binding("k", "move(-1)", show=False),
+        Binding("g", "edge(False)", show=False),
+        Binding("G", "edge(True)", show=False),
+        Binding("h", "cycle(-1)", show=False),
+        Binding("l", "cycle(1)", show=False),
+    ]
+    CSS = """
+    Screen:inline { height: 90vh; }
+    #status { height: 1; color: $text-muted; margin-left: 1; }
+    #search { display: none; }
+    TabbedContent, TabPane, DataTable { height: 1fr; }
+    """
+
+    def compose(self) -> ComposeResult:
+        self._query = ""
+        self._search_tab = "hosts"  # the tab the search filters
+        self._rows: dict[str, list] = {tab: [] for tab in TABS}  # records shown, aligned with table rows
+        self._data: dict[str, tuple] = {tab: ((), []) for tab in TABS}  # loaded (columns, rows) per tab
+        yield Header()
+        yield Static(id="status")
+        yield Input(id="search", placeholder="search this tab, Enter to keep, Esc to clear")
+        with TabbedContent(initial="hosts"):
+            for tab in TABS:
+                with TabPane(tab.capitalize(), id=tab):
+                    yield DataTable(id=f"{tab}_table", cursor_type="row", zebra_stripes=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.action_refresh()
+
+    # -- data ---------------------------------------------------------------
+
+    def action_refresh(self) -> None:
+        try:
+            workspace = require_workspace().name
+            in_scope = scope_checker()
+            hosts = hosts_list()
+            services = services_list()
+            notes = notes_list()
+        except MissingWorkspaceError as exc:
+            self._status(str(exc))
+            return
+        self.sub_title = workspace
+        ports: dict[str, list[str]] = {}
+        for service, ip in services:
+            ports.setdefault(ip, []).append(str(service.port) if service.protocol == "tcp" else f"{service.port}/{service.protocol}")
+
+        def scope_mark(ip: str) -> str:
+            return "" if in_scope is None or in_scope(ip) else "out"
+
+        def cells(*values) -> tuple[str, ...]:
+            return tuple("-" if v is None or v == "" else str(v) for v in values)
+
+        self._data = {
+            "hosts": (("IP", "HOSTNAME", "ROLES", "OS", "PORTS", "SCOPE", "NOTE"), [
+                (h, cells(h.ip, h.hostname, h.roles, h.operating_system, ",".join(ports.get(h.ip, [])), scope_mark(h.ip), h.note))
+                for h in hosts
+            ]),
+            "services": (("HOST", "PORT", "PROTO", "NAME", "BANNER"), [
+                ((s, ip), cells(ip, s.port, s.protocol, s.name, s.banner)) for s, ip in services
+            ]),
+            "notes": (("HOST", "PORT", "TYPE", "DATA"), [
+                ((n, ip, port), cells(ip, port, n.ntype, n.data.splitlines()[0] if n.data else ""))
+                for n, ip, port, _ in notes
+            ]),
+        }
+        for tab in TABS:
+            self._render(tab)
+        self._status(f"{len(hosts)} hosts, {len(services)} services, {len(notes)} notes")
+
+    def _render(self, tab: str) -> None:
+        """Show the loaded rows of tab, filtered by the search when it is the active tab."""
+        columns, rows = self._data[tab]
+        if self._query and tab == self._search_tab:
+            needle = self._query.lower()
+            rows = [row for row in rows if any(needle in value.lower() for value in row[1])]
+        table = self.query_one(f"#{tab}_table", DataTable)
+        cursor = table.cursor_row
+        table.clear(columns=True)
+        table.add_columns(*columns)
+        for _, values in rows:
+            table.add_row(*(Text(value) for value in values))
+        self._rows[tab] = [record for record, _ in rows]
+        if rows:
+            table.move_cursor(row=min(cursor, len(rows) - 1))
+
+    # -- helpers ------------------------------------------------------------
+
+    @property
+    def _tab(self) -> str:
+        return self.query_one(TabbedContent).active or "hosts"
+
+    def _table(self) -> DataTable:
+        return self.query_one(f"#{self._tab}_table", DataTable)
+
+    def _selected(self):
+        rows = self._rows[self._tab]
+        row = self._table().cursor_row
+        return rows[row] if 0 <= row < len(rows) else None
+
+    def _status(self, message: str) -> None:
+        self.query_one("#status", Static).update(Text(message))
+
+    # -- actions ------------------------------------------------------------
+
+    def action_tab(self, tab: str) -> None:
+        self.query_one(TabbedContent).active = tab
+
+    def action_cycle(self, step: int) -> None:
+        self.action_tab(TABS[(TABS.index(self._tab) + step) % len(TABS)])
+
+    @on(TabbedContent.TabActivated)
+    def _tab_changed(self) -> None:
+        if self._query:  # a search belongs to the tab it was typed in
+            self.action_close_search()
+        self._table().focus()
+
+    def action_move(self, step: int) -> None:
+        table = self._table()
+        table.move_cursor(row=table.cursor_row + step)
+
+    def action_edge(self, bottom: bool) -> None:
+        table = self._table()
+        table.move_cursor(row=table.row_count - 1 if bottom else 0)
+
+    def action_search(self) -> None:
+        self._search_tab = self._tab
+        search = self.query_one("#search", Input)
+        search.display = True
+        search.focus()
+
+    @on(Input.Changed, "#search")
+    def _search_changed(self, event: Input.Changed) -> None:
+        self._query = event.value.strip()
+        self._render(self._search_tab)
+
+    @on(Input.Submitted, "#search")
+    def _search_done(self) -> None:
+        self._table().focus()
+
+    def action_close_search(self) -> None:
+        search = self.query_one("#search", Input)
+        search.value = ""
+        search.display = False
+        self._query = ""
+        self._render(self._search_tab)
+        self._table().focus()
+
+    @on(DataTable.RowSelected)
+    def _row_selected(self) -> None:
+        self.action_details()
+
+    def action_details(self) -> None:
+        record = self._selected()
+        if record is None:
+            return
+        if self._tab == "hosts":
+            ip = record.ip
+            lines = [f"{k}: {v}" for k, v in (
+                ("hostname", record.hostname), ("os", record.operating_system), ("mac", record.mac),
+                ("state", record.state), ("note", record.note)) if v]
+            lines += ["", "Services:"] + [
+                f"  {s.port}/{s.protocol}  {s.name or '-'}  {s.banner or ''}" for s, sip in services_list() if sip == ip
+            ]
+            for note, _, port, _ in notes_list(ip=ip):
+                lines += ["", f"[{note.ntype}]" + (f" port {port}" if port else ""), note.data]
+            self.push_screen(DetailScreen(ip, "\n".join(lines)))
+        elif self._tab == "services":
+            service, ip = record
+            notes = [n for n, _, port, _ in notes_list(ip=ip) if n.service_id == service.id]
+            body = "\n\n".join([f"{service.name or '-'}  {service.banner or ''}"] + [f"[{n.ntype}]\n{n.data}" for n in notes])
+            self.push_screen(DetailScreen(f"{ip}:{service.port}/{service.protocol}", body))
+        else:
+            note, ip, port = record
+            self.push_screen(DetailScreen(f"{note.ntype} on {ip}" + (f":{port}" if port else ""), note.data))
+
+    def action_copy(self) -> None:
+        record = self._selected()
+        if record is None:
+            return
+        value = {"hosts": lambda r: r.ip, "services": lambda r: f"{r[1]}:{r[0].port}", "notes": lambda r: r[1]}[self._tab](record)
+        self.copy_to_clipboard(value)  # OSC 52: works over SSH and inside containers
+        self._status(f"Copied {value}")
+
+    def action_delete(self) -> None:
+        record = self._selected()
+        if record is None:
+            return
+        if self._tab == "hosts":
+            label, delete = f"host {record.ip} with its services and notes", lambda: hosts_remove(record.id)
+        elif self._tab == "services":
+            service, ip = record
+            label = f"service {ip}:{service.port}/{service.protocol} with its notes"
+            delete = lambda: services_remove(ip, service.port, service.protocol)  # noqa: E731
+        else:
+            label, delete = f"note #{record[0].id} ({record[0].ntype})", lambda: notes_remove(record[0].id)
+
+        def confirmed(yes: bool | None) -> None:
+            if yes:
+                try:
+                    delete()
+                except ValueError as exc:  # a teammate on the shared database removed it first
+                    self.action_refresh()
+                    self._status(str(exc))
+                    return
+                self.action_refresh()
+                self._status(f"Deleted {label}")
+
+        self.push_screen(ConfirmScreen(f"Delete {label}?"), confirmed)
+
+    def action_workspace(self) -> None:
+        def chosen(name: str | None) -> None:
+            if name:
+                workspace_use(name)
+                self.action_refresh()
+
+        self.push_screen(WorkspaceScreen(), chosen)
+
+    def action_help(self) -> None:
+        self.push_screen(DetailScreen("Shortcuts", HELP))
