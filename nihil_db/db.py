@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import fcntl
 import sqlite3
+from contextlib import contextmanager
 from importlib import resources
 from pathlib import Path
 
@@ -57,6 +59,20 @@ def _is_current(db_path: Path) -> bool:
     return row is not None and row[0] == head_revision()
 
 
+@contextmanager
+def _migration_lock(db_path: Path):
+    """Serialize migrations across processes sharing the database (teammates on one NIHIL_DB_HOME):
+    two concurrent Alembic upgrades crash one of them and leave two rows in alembic_version."""
+    try:
+        handle = open(db_path.parent / ".nihil-db.migrate.lock", "a")
+    except OSError:  # read-only directory: init_db falls back to a writable home anyway
+        yield
+        return
+    with handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def init_db() -> None:
     # Migrations are checked once per database per process: nearly every
     # service call runs this, and Alembic costs milliseconds each time.
@@ -91,7 +107,10 @@ def init_db() -> None:
             raise
 
     try:
-        _run(cfg.db_path)
+        with _migration_lock(cfg.db_path):
+            # Re-check under the lock: a teammate's process may have just migrated it.
+            if not _is_current(cfg.db_path):
+                _run(cfg.db_path)
         _migrated.add(cfg.db_path)
     except OperationalError as exc:
         if "readonly" in str(exc).lower():

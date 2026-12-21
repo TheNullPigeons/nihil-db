@@ -970,3 +970,18 @@ def test_roles_from_scans_and_manual(db_home):
     assert [h.ip for h in hosts_list(role="adcs")] == ["10.0.0.7"]
     assert CliRunner().invoke(app, ["hosts", "--role", "DC", "-f", "ips"]).output == "10.0.0.5\n"
     assert {h["ip"]: h["roles"] for h in export_workspace()["hosts"]}["10.0.0.5"] == "DC"
+
+
+def test_concurrent_first_run_migrates_once(tmp_path):
+    import os
+    import sqlite3
+    import subprocess
+    import sys
+
+    env = {**os.environ, "NIHIL_DB_HOME": str(tmp_path)}
+    procs = [subprocess.Popen([sys.executable, "-m", "nihil_db.cli", "status"], env=env,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) for _ in range(4)]
+    errors = [p.communicate()[1].decode() for p in procs]
+    assert all(p.returncode == 0 for p in procs), errors
+    db = sqlite3.connect(tmp_path / "nihil-db.db")
+    assert len(db.execute("select * from alembic_version").fetchall()) == 1
