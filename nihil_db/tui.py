@@ -8,6 +8,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, VerticalScroll
 from textual.screen import ModalScreen
+from textual.strip import Strip
 from textual.widgets import Button, DataTable, Footer, Header, Input, Label, OptionList, Static, TabbedContent, TabPane
 
 from nihil_db.services import (
@@ -103,6 +104,25 @@ class WorkspaceScreen(ModalScreen[str | None]):
         self.dismiss(str(event.option.prompt)[2:])
 
 
+class DbTable(DataTable):
+    """DataTable that measures its columns before painting (same fix as nihil-history's HistoryTable)."""
+
+    def render_line(self, y: int) -> Strip:
+        # Inline mode may paint before Textual's idle-time column measurement.
+        if self._require_update_dimensions:
+            self._require_update_dimensions = False
+            new_rows = self._new_rows.copy()
+            self._new_rows.clear()
+            self._update_dimensions(new_rows)
+        return super().render_line(y)
+
+    def _update_dimensions(self, new_rows) -> None:
+        super()._update_dimensions(new_rows)
+        # Inline refreshes may cache cells before their columns have been measured.
+        self._clear_caches()
+        self.refresh()
+
+
 class NihilDbTUI(App[None]):
     TITLE = "nihil-db"
     BINDINGS = [
@@ -142,7 +162,7 @@ class NihilDbTUI(App[None]):
         with TabbedContent(initial="hosts"):
             for tab in TABS:
                 with TabPane(tab.capitalize(), id=tab):
-                    yield DataTable(id=f"{tab}_table", cursor_type="row", zebra_stripes=True)
+                    yield DbTable(id=f"{tab}_table", cursor_type="row", zebra_stripes=True)
         yield Footer()
 
     def on_mount(self) -> None:

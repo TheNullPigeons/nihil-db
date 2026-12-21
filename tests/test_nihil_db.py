@@ -479,6 +479,8 @@ def test_tui_browse_search_detail_delete(db_home):
             assert hosts.row_count == 1
             await pilot.press("escape")
             assert hosts.row_count == 2
+            app._render("hosts")  # inline mode paints before the idle-time column measurement
+            assert "10.0.0.5" in "".join(segment.text for segment in hosts.render_line(1))
             await pilot.press("slash", *"ws01", "enter", "2")  # leaving the tab drops its filter
             assert hosts.row_count == 2
             await pilot.press("1")
