@@ -846,7 +846,13 @@ def test_import_bloodhound(db_home, monkeypatch):
                         "operatingsystem": "Windows Server 2019 Datacenter", "enabled": True,
                         "unconstraineddelegation": True, "haslaps": False},
          "Sessions": {"Results": [{"UserSID": f"{domain_sid}-1101", "ComputerSID": f"{domain_sid}-1000"}]},
-         "LocalGroups": [{"Name": "ADMINISTRATORS@WINTERFELL", "Results": [{"ObjectIdentifier": f"{domain_sid}-512"}]}]},
+         # French Windows: matched by RID (-544, -555), not by name.
+         "LocalGroups": [
+             {"Name": "ADMINISTRATEURS@WINTERFELL", "ObjectIdentifier": "S-1-5-21-9-544",
+              "Results": [{"ObjectIdentifier": f"{domain_sid}-512"}]},
+             {"Name": "UTILISATEURS DU BUREAU A DISTANCE@WINTERFELL", "ObjectIdentifier": "S-1-5-21-9-555",
+              "Results": [{"ObjectIdentifier": f"{domain_sid}-1101"}]},
+         ]},
         {"ObjectIdentifier": f"{domain_sid}-1001",
          # BashHound-CE dev writes the SPNs before the name.
          "Properties": {"name": "HOST/CASTELBLACK|TERMSRV/CASTELBLACK.NORTH.SEVENKINGDOMS.LOCAL|CASTELBLACK.NORTH.SEVENKINGDOMS.LOCAL",
@@ -888,6 +894,7 @@ def test_import_bloodhound(db_home, monkeypatch):
     assert "domain controller" in dc and "unconstrained" not in dc
     assert "sessions: EDDARD.STARK@NORTH.SEVENKINGDOMS.LOCAL" in dc
     assert "local admins: DOMAIN ADMINS@NORTH.SEVENKINGDOMS.LOCAL" in dc
+    assert "RDP users: EDDARD.STARK@NORTH.SEVENKINGDOMS.LOCAL" in dc
     castel = notes[("10.1.10.22", "bloodhound")]
     assert castel.startswith("CASTELBLACK.NORTH.SEVENKINGDOMS.LOCAL (domain")
     assert "unconstrained delegation" in castel and "LAPS: yes" in castel

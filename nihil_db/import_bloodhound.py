@@ -80,13 +80,23 @@ def _sessions(computer: dict) -> list[str]:
     return sids
 
 
-def _local_admins(computer: dict) -> list[str]:
-    legacy = computer.get("LocalAdmins")
+# Built-in local groups by RID, so French or German Windows ("Administrateurs") match too.
+LOCAL_GROUPS = (
+    ("local admins", "544", "LocalAdmins", "ADMINISTRATORS@"),
+    ("RDP users", "555", "RemoteDesktopUsers", "REMOTE DESKTOP USERS@"),
+    ("WinRM users", "580", "PSRemoteUsers", "REMOTE MANAGEMENT USERS@"),
+    ("DCOM users", "562", "DcomUsers", "DISTRIBUTED COM USERS@"),
+)
+
+
+def _local_group(computer: dict, rid: str, legacy_key: str, english_name: str) -> list[str]:
+    legacy = computer.get(legacy_key)  # SharpHound before v2 / BloodHound legacy format
     if isinstance(legacy, dict):
         return _sids(legacy.get("Results"))
     sids: list[str] = []
     for group in computer.get("LocalGroups") or []:
-        if str(group.get("Name", "")).upper().startswith("ADMINISTRATORS"):
+        sid = str(group.get("ObjectIdentifier") or "")
+        if sid.endswith(f"-{rid}") or (not sid and str(group.get("Name", "")).upper().startswith(english_name)):
             sids += _sids(group.get("Results"))
     return sids
 
@@ -116,8 +126,9 @@ def _computer_note(computer: dict, name: str, names: dict[str, str]) -> str:
         lines.append(f"LAPS: {'yes' if props['haslaps'] else 'no'}")
     if sessions := _sessions(computer):
         lines.append("sessions: " + label(sessions))
-    if admins := _local_admins(computer):
-        lines.append("local admins: " + label(admins))
+    for title, rid, legacy_key, english_name in LOCAL_GROUPS:
+        if members := _local_group(computer, rid, legacy_key, english_name):
+            lines.append(f"{title}: " + label(members))
     if props.get("description"):
         lines.append(f"description: {props['description']}")
     return "\n".join(lines)
