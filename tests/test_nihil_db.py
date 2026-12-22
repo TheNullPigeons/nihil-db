@@ -641,11 +641,17 @@ def test_import_projectdiscovery_jsonl(db_home):
         + json.dumps({"template-id": "smb-v1", "info": {"severity": "low", "name": "SMBv1"},
                       "host": "10.0.0.6:445", "type": "network"}) + "\n"
         + json.dumps({"template-id": "dns-caa", "info": {"severity": "info"}, "host": "corp.local", "type": "dns"}) + "\n"
+        + "".join(  # one line per missing header: each must stay its own note
+            json.dumps({"template-id": "http-missing-security-headers", "matcher-name": header,
+                        "info": {"severity": "info", "name": "HTTP Missing Security Headers"},
+                        "host": "https://app.corp.local:8443", "ip": "10.0.0.5"}) + "\n"
+            for header in ("content-security-policy", "x-frame-options")
+        )
     )
 
     assert import_jsonl(str(naabu), "naabu") == {"hosts": 2, "services": 2, "notes": 0, "skipped": 0}
     assert import_jsonl(str(httpx), "httpx") == {"hosts": 1, "services": 1, "notes": 1, "skipped": 0}
-    assert import_jsonl(str(nuclei), "nuclei") == {"hosts": 2, "services": 2, "notes": 2, "skipped": 1}
+    assert import_jsonl(str(nuclei), "nuclei") == {"hosts": 2, "services": 2, "notes": 4, "skipped": 1}
     import_jsonl(str(nuclei), "nuclei")  # idempotent
 
     assert {h.ip: h.hostname for h in hosts_list()} == {"10.0.0.5": "app.corp.local", "10.0.0.6": None}
@@ -657,6 +663,8 @@ def test_import_projectdiscovery_jsonl(db_home):
     assert notes[("nuclei.grafana-default-login", 8443)].startswith("[High] Grafana Default Login\n")
     assert "admin:admin" in notes[("nuclei.grafana-default-login", 8443)]
     assert ("nuclei.smb-v1", 445) in notes
+    assert ("nuclei.http-missing-security-headers:x-frame-options", 8443) in notes
+    assert ("nuclei.http-missing-security-headers:content-security-policy", 8443) in notes
 
     bad = db_home / "bad.json"
     bad.write_text("not json\n")

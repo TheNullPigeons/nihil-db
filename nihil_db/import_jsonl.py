@@ -114,7 +114,8 @@ def import_jsonl(path: str, tool: str) -> dict[str, int]:
     workspace = require_workspace()
     host_ids: set[int] = set()
     services: set = set()
-    notes = skipped = 0
+    notes: set = set()  # stored notes, not lines: a re-sent result replaces its note
+    skipped = 0
     with get_session(write=True) as session:
         for record in _lines(path):
             ip = _ip(record)
@@ -132,11 +133,12 @@ def import_jsonl(path: str, tool: str) -> dict[str, int]:
                 service = upsert_service(session, workspace.id, host.id, port, protocol if protocol in ("tcp", "udp") else "tcp", name=name)
                 services.add(service)
             if tool == "httpx":
-                upsert_note(session, workspace.id, host.id, service, "httpx", _httpx_note(record))
-                notes += 1
+                notes.add(upsert_note(session, workspace.id, host.id, service, "httpx", _httpx_note(record)))
             elif tool == "nuclei":
                 template = record.get("template-id") or record.get("templateID") or "unknown"
-                upsert_note(session, workspace.id, host.id, service, f"nuclei.{template}", _nuclei_note(record))
-                notes += 1
+                # One line per matcher (tech-detect:iis, missing-headers:csp): each is its own finding.
+                matcher = record.get("matcher-name")
+                ntype = f"nuclei.{template}:{matcher}" if matcher else f"nuclei.{template}"
+                notes.add(upsert_note(session, workspace.id, host.id, service, ntype, _nuclei_note(record)))
         session.commit()
-    return {"hosts": len(host_ids), "services": len(services), "notes": notes, "skipped": skipped}
+    return {"hosts": len(host_ids), "services": len(services), "notes": len(notes), "skipped": skipped}
