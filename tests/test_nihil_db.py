@@ -746,7 +746,7 @@ def test_host_names_accumulate_and_export_as_etc_hosts(db_home):
 
     runner = CliRunner()
     out = runner.invoke(app, ["hosts", "-f", "etchosts"]).output
-    assert out == "10.0.0.5\tdc01.corp.local corp.local app.corp.local\n"
+    assert out == "10.0.0.5\tdc01.corp.local app.corp.local corp.local\n"  # FQDNs first
     assert runner.invoke(app, ["services", "-f", "etchosts"]).exit_code == 1
 
 
@@ -916,6 +916,11 @@ def test_etchosts_apply_maintains_one_block(db_home):
     assert hosts_file.read_text() == (
         "127.0.0.1\tlocalhost\n# nihil-db begin\n"
         "10.0.0.5\tdc01.corp.local corp.local\n10.0.0.6\tweb01.corp.local\n# nihil-db end\n"
+    )
+    from nihil_db.cli import hosts_line_names
+
+    assert hosts_line_names("sevenkingdoms.local, KINGSLANDING, KINGSLANDING.sevenkingdoms.local") == (
+        "KINGSLANDING.sevenkingdoms.local sevenkingdoms.local KINGSLANDING"
     )
 
 

@@ -99,7 +99,7 @@ def _emit(fmt: OutputFormat, records: list[dict], title: str) -> None:
         _print_lines(f"{r['host']}:{r['port']}" for r in records)
     elif fmt is OutputFormat.etchosts:
         _print_lines(
-            f"{r['ip']}\t{' '.join(n.strip() for n in r['hostname'].split(','))}" for r in records if r.get("hostname")
+            f"{r['ip']}\t{hosts_line_names(r['hostname'])}" for r in records if r.get("hostname")
         )
     elif fmt is OutputFormat.urls:
         _print_lines(_url(r) for r in records if _is_web(r))
@@ -149,6 +149,13 @@ def _warn_out_of_scope() -> None:
 
 def _since(value: str | None):
     return since_cutoff(value) if value else None
+
+
+def hosts_line_names(hostnames: str) -> str:
+    """Names for one /etc/hosts line, most qualified first: the first is the canonical name that
+    reverse lookups (and Kerberos) see, so it must be the FQDN, not the domain or the short name."""
+    names = [n.strip() for n in hostnames.split(",") if n.strip()]
+    return " ".join(sorted(names, key=lambda n: -n.count(".")))
 
 
 def _print_lines(lines) -> None:
@@ -620,7 +627,7 @@ def etchosts_cmd(
     except MissingWorkspaceError as exc:
         _fail(str(exc))
     block = [
-        f"{h.ip}\t{' '.join(n.strip() for n in h.hostname.split(','))}" for h in hosts if h.hostname
+        f"{h.ip}\t{hosts_line_names(h.hostname)}" for h in hosts if h.hostname
     ]
     if not apply:
         _print_lines([BEGIN_MARK, *block, END_MARK])
