@@ -410,9 +410,9 @@ def test_apply_scope_to_nmap_args():
 
     args, warnings = apply_scope(["-sV", "10.0.0.0/24"], ["10.0.0.0/16"], ["10.0.0.5/32"])
     assert args == ["-sV", "10.0.0.0/24", "--exclude", "10.0.0.5/32"] and warnings == []
-    args, warnings = apply_scope(["10.1.0.0/15", "dc01.corp", "--exclude", "x"], ["10.0.0.0/16"], ["10.0.0.5/32"])
-    assert args == ["10.1.0.0/15", "dc01.corp", "--exclude", "x"]
-    assert len(warnings) == 2  # own --exclude kept, and the /15 overflows the scope
+    args, warnings = apply_scope(["10.1.0.0/15", "dc01.invalid", "--exclude", "x"], ["10.0.0.0/16"], ["10.0.0.5/32"])
+    assert args == ["10.1.0.0/15", "dc01.invalid", "--exclude", "x"]
+    assert len(warnings) == 3  # own --exclude kept, the /15 overflows the scope, the name does not resolve
     assert apply_scope(["10.9.9.9"], [], []) == (["10.9.9.9"], [])
 
 
@@ -998,3 +998,31 @@ def test_concurrent_first_run_migrates_once(tmp_path):
     assert all(p.returncode == 0 for p in procs), errors
     db = sqlite3.connect(tmp_path / "nihil-db.db")
     assert len(db.execute("select * from alembic_version").fetchall()) == 1
+
+
+def test_apply_scope_checks_ranges_names_and_target_files(tmp_path, monkeypatch):
+    import socket
+
+    from nihil_db import run_nmap
+
+    def fake_getaddrinfo(name, port):
+        table = {"dc01.corp.local": "10.0.0.5", "web.evil.com": "8.8.8.8"}
+        if name not in table:
+            raise socket.gaierror(name)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (table[name], 0))]
+
+    monkeypatch.setattr(run_nmap.socket, "getaddrinfo", fake_getaddrinfo)
+    scope = ["10.0.0.0/16"]
+    targets = tmp_path / "targets.txt"
+    targets.write_text("10.0.0.9\n10.5.0.1\n")
+    _, warnings = run_nmap.apply_scope(
+        ["-p", "445", "--min-rate", "1000", "-oX", "out.xml", "10.0.1-3.*", "10.1.0.1-50",
+         "dc01.corp.local", "web.evil.com", "ghost.invalid", "dc01.corp.local/24", "-iL", str(targets)],
+        scope, [],
+    )
+    assert warnings == [
+        "10.1.0.1-50 is not fully inside the scope.",
+        "web.evil.com is not fully inside the scope.",
+        "ghost.invalid: cannot resolve it, not checked against the scope.",
+        "10.5.0.1 is not fully inside the scope.",
+    ]
