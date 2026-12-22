@@ -72,7 +72,11 @@ def _rows(db_path: Path) -> list[dict]:
         conn.row_factory = sqlite3.Row
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hosts'").fetchone():
             return []
-        return [dict(row) for row in conn.execute("SELECT * FROM hosts")]
+        # Old SMB servers send UTF-16 strings that nxc stores with NUL bytes between letters.
+        return [
+            {k: v.replace("\x00", "") if isinstance(v, str) else v for k, v in dict(row).items()}
+            for row in conn.execute("SELECT * FROM hosts")
+        ]
 
 
 def import_nxc(workspace_dir: str | None = None) -> dict[str, int]:

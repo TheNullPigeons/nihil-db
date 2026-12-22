@@ -1043,3 +1043,15 @@ def test_nmap_pn_phantoms_and_filtered_ports_are_not_evidence(db_home):
 </nmaprun>""")
     import_nmap_xml(str(xml))
     assert {h.ip: h.roles for h in hosts_list()} == {"10.0.0.11": "DC"}
+
+
+def test_nxc_rows_drop_utf16_nul_bytes(tmp_path):
+    import sqlite3
+
+    from nihil_db.import_nxc import _rows
+
+    db = tmp_path / "smb.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE hosts (ip TEXT, os TEXT)")
+        conn.execute("INSERT INTO hosts VALUES ('10.0.0.8', ?)", ("\x00".join("Windows 2003") + "\x00",))
+    assert _rows(db) == [{"ip": "10.0.0.8", "os": "Windows 2003"}]
