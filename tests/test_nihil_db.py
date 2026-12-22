@@ -873,12 +873,23 @@ def test_import_bloodhound(db_home, monkeypatch):
             "dontreqpreauth": True}},
         {"ObjectIdentifier": f"{domain_sid}-502", "Properties": {
             "name": "KRBTGT@NORTH.SEVENKINGDOMS.LOCAL", "domain": "NORTH.SEVENKINGDOMS.LOCAL", "hasspn": True}},
+        {"ObjectIdentifier": f"{domain_sid}-1104", "Properties": {
+            "name": "SAMWELL.TARLY@NORTH.SEVENKINGDOMS.LOCAL", "domain": "NORTH.SEVENKINGDOMS.LOCAL", "enabled": True,
+            "description": "Samwell Tarly (Password : Heartsbane)", "admincount": True, "pwdneverexpires": True}},
+        {"ObjectIdentifier": f"{domain_sid}-1105", "Properties": {  # trust account: PASSWD_NOTREQD is normal
+            "name": "SEVENKINGDOMS$@NORTH.SEVENKINGDOMS.LOCAL", "domain": "NORTH.SEVENKINGDOMS.LOCAL", "enabled": True,
+            "passwordnotreqd": True}},
     ]}
+    domains = {"meta": {"type": "domains"}, "data": [
+        {"ObjectIdentifier": domain_sid, "Properties": {
+            "name": "NORTH.SEVENKINGDOMS.LOCAL", "functionallevel": "2012 R2", "machineaccountquota": 10},
+         "Trusts": [{"TargetDomainName": "SEVENKINGDOMS.LOCAL", "TrustDirection": 3, "TrustType": 0,
+                     "IsTransitive": True, "SidFilteringEnabled": False}]}]}
     groups = {"meta": {"type": "groups"}, "data": [
         {"ObjectIdentifier": f"{domain_sid}-512", "Properties": {"name": "DOMAIN ADMINS@NORTH.SEVENKINGDOMS.LOCAL"}}]}
     archive = db_home / "20261221_BloodHound.zip"
     with zipfile.ZipFile(archive, "w") as zf:
-        for kind, doc in (("computers", computers), ("users", users), ("groups", groups)):
+        for kind, doc in (("computers", computers), ("users", users), ("groups", groups), ("domains", domains)):
             zf.writestr(f"20261221_{kind}.json", json.dumps(doc))
 
     # castelblack is not in the workspace: it resolves; ghost does not.
@@ -904,8 +915,13 @@ def test_import_bloodhound(db_home, monkeypatch):
     assert "RBCD, may act on its behalf: JON.SNOW@NORTH.SEVENKINGDOMS.LOCAL" in castel
     assert notes[("10.1.10.11", "bloodhound.domain")] == (
         "domain NORTH.SEVENKINGDOMS.LOCAL\n"
+        "functional level: 2012 R2\n"
+        "machine account quota: 10 (any user can add computers: RBCD, noPac)\n"
+        "trusts: SEVENKINGDOMS.LOCAL (ParentChild, Bidirectional, transitive, SID filtering off)\n"
         "kerberoastable: JON.SNOW@NORTH.SEVENKINGDOMS.LOCAL\n"
-        "AS-REP roastable: BRANDON.STARK@NORTH.SEVENKINGDOMS.LOCAL"
+        "AS-REP roastable: BRANDON.STARK@NORTH.SEVENKINGDOMS.LOCAL\n"
+        "admin accounts whose password never expires: SAMWELL.TARLY@NORTH.SEVENKINGDOMS.LOCAL\n"
+        "password in description? SAMWELL.TARLY@NORTH.SEVENKINGDOMS.LOCAL: Samwell Tarly (Password : Heartsbane)"
     )
     with pytest.raises(FileNotFoundError):
         bh.import_bloodhound([str(archive), str(db_home / "nope.json")])

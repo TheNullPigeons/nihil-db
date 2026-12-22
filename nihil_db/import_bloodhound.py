@@ -7,6 +7,7 @@ name, or resolved through the system resolver, and its AD facts become a `bloodh
 from __future__ import annotations
 
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 import socket
 import zipfile
@@ -136,21 +137,58 @@ def _computer_note(computer: dict, name: str, names: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def _domain_note(users: list[dict], domain: str) -> str | None:
-    def flagged(flag: str) -> list[str]:
-        return sorted(
-            p["name"] for p in (u.get("Properties") or {} for u in users)
-            if p.get(flag) and p.get("enabled") is not False and str(p.get("domain", "")).upper() == domain.upper()
-            and p.get("name") and not str(p["name"]).upper().startswith("KRBTGT@")
-        )
+TRUST_DIRECTIONS = {0: "Disabled", 1: "Inbound", 2: "Outbound", 3: "Bidirectional"}
+TRUST_TYPES = {0: "ParentChild", 1: "CrossLink", 2: "Forest", 3: "External", 4: "Unknown"}
+PASSWORD_HINT = re.compile(r"pass|pwd|mdp|mot de passe|kennwort|contrase", re.I)
+
+
+def _trust(trust: dict) -> str:
+    direction = trust.get("TrustDirection")
+    kind = trust.get("TrustType")
+    details = [
+        TRUST_TYPES.get(kind, str(kind)) if kind is not None else None,
+        TRUST_DIRECTIONS.get(direction, str(direction)) if direction is not None else None,
+        "transitive" if trust.get("IsTransitive") else "non-transitive" if trust.get("IsTransitive") is False else None,
+        "SID filtering off" if trust.get("SidFilteringEnabled") is False else None,
+    ]
+    return f"{trust.get('TargetDomainName', '?')} ({', '.join(d for d in details if d)})"
+
+
+def _domain_note(users: list[dict], domain: str, domain_object: dict | None) -> str | None:
+    accounts = [
+        p for p in (u.get("Properties") or {} for u in users)
+        if p.get("enabled") is not False and str(p.get("domain", "")).upper() == domain.upper()
+        and p.get("name") and not str(p["name"]).upper().startswith("KRBTGT@")
+    ]
+
+    def names(keep) -> list[str]:
+        return sorted(p["name"] for p in accounts if keep(p))
 
     lines = []
-    if roastable := flagged("hasspn"):
+    props = (domain_object or {}).get("Properties") or {}
+    if props.get("functionallevel"):
+        lines.append(f"functional level: {props['functionallevel']}")
+    quota = props.get("machineaccountquota")
+    if isinstance(quota, int) and quota > 0:
+        lines.append(f"machine account quota: {quota} (any user can add computers: RBCD, noPac)")
+    if trusts := (domain_object or {}).get("Trusts"):
+        lines.append("trusts: " + "; ".join(_trust(t) for t in trusts))
+    if roastable := names(lambda p: p.get("hasspn")):
         lines.append("kerberoastable: " + ", ".join(roastable))
-    if asrep := flagged("dontreqpreauth"):
+    if asrep := names(lambda p: p.get("dontreqpreauth")):
         lines.append("AS-REP roastable: " + ", ".join(asrep))
-    if unconstrained := flagged("unconstraineddelegation"):
+    if unconstrained := names(lambda p: p.get("unconstraineddelegation")):
         lines.append("users with unconstrained delegation: " + ", ".join(unconstrained))
+    # Trust accounts (NAME$) always carry PASSWD_NOTREQD.
+    if no_password := names(lambda p: p.get("passwordnotreqd") and "$@" not in p["name"]):
+        lines.append("password not required: " + ", ".join(no_password))
+    if stale_admins := names(lambda p: p.get("admincount") and p.get("pwdneverexpires")):
+        lines.append("admin accounts whose password never expires: " + ", ".join(stale_admins))
+    if history := names(lambda p: p.get("sidhistory")):
+        lines.append("SID history: " + ", ".join(history))
+    for p in accounts:
+        if PASSWORD_HINT.search(str(p.get("description") or "")):
+            lines.append(f"password in description? {p['name']}: {p['description']}")
     return "\n".join([f"domain {domain}"] + lines) if lines else None
 
 
@@ -166,6 +204,7 @@ def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
     data = _load(paths)
     computers = data.get("computers", [])
     users = data.get("users", [])
+    domains = {str((d.get("Properties") or {}).get("name", "")).upper(): d for d in data.get("domains", [])}
     names = {
         o.get("ObjectIdentifier"): (o.get("Properties") or {}).get("name")
         for kind in ("users", "groups", "computers") for o in data.get(kind, [])
@@ -223,7 +262,9 @@ def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
                 host.operating_system = props["operatingsystem"]  # AD's OS beats scanner guesses
             session.flush()
             upsert_note(session, workspace.id, host.id, None, "bloodhound", _computer_note(computer, name, names))
-            if _is_dc(computer) and props.get("domain") and (note := _domain_note(users, props["domain"])):
+            if _is_dc(computer) and props.get("domain") and (
+                note := _domain_note(users, props["domain"], domains.get(str(props["domain"]).upper()))
+            ):
                 upsert_note(session, workspace.id, host.id, None, "bloodhound.domain", note)
         session.commit()
     return {"matched": matched, "resolved": resolved, "unresolved": unresolved, "computers": len(computers)}
