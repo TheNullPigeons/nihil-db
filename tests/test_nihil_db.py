@@ -856,7 +856,8 @@ def test_import_bloodhound(db_home, monkeypatch):
         {"ObjectIdentifier": f"{domain_sid}-1001",
          # BashHound-CE dev writes the SPNs before the name.
          "Properties": {"name": "HOST/CASTELBLACK|TERMSRV/CASTELBLACK.NORTH.SEVENKINGDOMS.LOCAL|CASTELBLACK.NORTH.SEVENKINGDOMS.LOCAL",
-                        "domain": "NORTH.SEVENKINGDOMS.LOCAL", "unconstraineddelegation": True, "haslaps": True},
+                        "domain": "NORTH.SEVENKINGDOMS.LOCAL", "unconstraineddelegation": True, "haslaps": True,
+                        "operatingsystem": "Windows Server 2008 R2 Standard", "lastlogontimestamp": 1700000000},
          "LocalAdmins": {"Results": [{"ObjectIdentifier": f"{domain_sid}-1102"}]},
          "AllowedToDelegate": [{"ObjectIdentifier": f"{domain_sid}-1000"}],
          "AllowedToAct": [{"ObjectIdentifier": f"{domain_sid}-1102", "ObjectType": "User"}]},
@@ -900,7 +901,7 @@ def test_import_bloodhound(db_home, monkeypatch):
     bh.import_bloodhound([str(archive)])  # idempotent
 
     assert [(h.ip, h.operating_system) for h in hosts_list()] == [
-        ("10.1.10.11", "Windows Server 2019 Datacenter"), ("10.1.10.22", None)]
+        ("10.1.10.11", "Windows Server 2019 Datacenter"), ("10.1.10.22", "Windows Server 2008 R2 Standard")]
     notes = {(ip, n.ntype): n.data for n, ip, *_ in notes_list()}
     dc = notes[("10.1.10.11", "bloodhound")]
     assert "domain controller" in dc and "unconstrained" not in dc
@@ -913,6 +914,9 @@ def test_import_bloodhound(db_home, monkeypatch):
     assert "constrained delegation to: WINTERFELL.NORTH.SEVENKINGDOMS.LOCAL" in castel
     assert "local admins: JON.SNOW@NORTH.SEVENKINGDOMS.LOCAL" in castel
     assert "RBCD, may act on its behalf: JON.SNOW@NORTH.SEVENKINGDOMS.LOCAL" in castel
+    assert "os: Windows Server 2008 R2 Standard (end of life)" in castel
+    assert "stale: last logon 2023-11-14" in castel
+    assert "end of life" not in dc and "stale" not in dc
     assert notes[("10.1.10.11", "bloodhound.domain")] == (
         "domain NORTH.SEVENKINGDOMS.LOCAL\n"
         "functional level: 2012 R2\n"

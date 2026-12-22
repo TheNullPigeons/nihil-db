@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
 import socket
+import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import select
@@ -106,6 +108,24 @@ def _is_dc(computer: dict) -> bool:
     return bool(computer.get("IsDC") or (computer.get("Properties") or {}).get("isdc"))
 
 
+STALE_DAYS = 90
+END_OF_LIFE_OS = re.compile(r"windows (xp|vista|7|8(\.1)?|2000)\b|server 20(00|03|08|12)\b", re.I)
+
+
+def _logon_line(props: dict) -> str | None:
+    """Computers silent for months are often unpatched, forgotten, or gone."""
+    stamps = [v for v in (props.get("lastlogontimestamp"), props.get("lastlogon")) if isinstance(v, (int, float))]
+    if not stamps:
+        return None
+    last = max(stamps)
+    if last <= 0:
+        return "never logged on to the domain"
+    days = int((time.time() - last) // 86400)
+    if days < STALE_DAYS:
+        return None
+    return f"stale: last logon {datetime.fromtimestamp(last, timezone.utc):%Y-%m-%d} ({days} days ago)"
+
+
 def _computer_note(computer: dict, name: str, names: dict[str, str]) -> str:
     props = computer.get("Properties") or {}
 
@@ -114,7 +134,10 @@ def _computer_note(computer: dict, name: str, names: dict[str, str]) -> str:
 
     lines = [f"{name} (domain {props.get('domain') or '?'})"]
     if props.get("operatingsystem"):
-        lines.append(f"os: {props['operatingsystem']}")
+        eol = " (end of life)" if END_OF_LIFE_OS.search(str(props["operatingsystem"])) else ""
+        lines.append(f"os: {props['operatingsystem']}{eol}")
+    if logon := _logon_line(props):
+        lines.append(logon)
     if _is_dc(computer):
         lines.append("domain controller")
     elif props.get("unconstraineddelegation"):
