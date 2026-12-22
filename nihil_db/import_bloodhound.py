@@ -120,6 +120,8 @@ def _computer_note(computer: dict, name: str, names: dict[str, str]) -> str:
         lines.append("unconstrained delegation")  # every DC has it; on anything else it is a finding
     if computer.get("AllowedToDelegate"):
         lines.append("constrained delegation to: " + label(_sids(computer["AllowedToDelegate"])))
+    if computer.get("AllowedToAct"):  # msDS-AllowedToActOnBehalfOfOtherIdentity is set
+        lines.append("RBCD, may act on its behalf: " + label(_sids(computer["AllowedToAct"])))
     if props.get("enabled") is False:
         lines.append("disabled")
     if props.get("haslaps") is not None:

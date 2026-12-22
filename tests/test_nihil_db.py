@@ -858,7 +858,8 @@ def test_import_bloodhound(db_home, monkeypatch):
          "Properties": {"name": "HOST/CASTELBLACK|TERMSRV/CASTELBLACK.NORTH.SEVENKINGDOMS.LOCAL|CASTELBLACK.NORTH.SEVENKINGDOMS.LOCAL",
                         "domain": "NORTH.SEVENKINGDOMS.LOCAL", "unconstraineddelegation": True, "haslaps": True},
          "LocalAdmins": {"Results": [{"ObjectIdentifier": f"{domain_sid}-1102"}]},
-         "AllowedToDelegate": [{"ObjectIdentifier": f"{domain_sid}-1000"}]},
+         "AllowedToDelegate": [{"ObjectIdentifier": f"{domain_sid}-1000"}],
+         "AllowedToAct": [{"ObjectIdentifier": f"{domain_sid}-1102", "ObjectType": "User"}]},
         {"ObjectIdentifier": f"{domain_sid}-1002", "Properties": {"name": "GHOST.NORTH.SEVENKINGDOMS.LOCAL"}},
     ]}
     users = {"meta": {"type": "users"}, "data": [
@@ -900,6 +901,7 @@ def test_import_bloodhound(db_home, monkeypatch):
     assert "unconstrained delegation" in castel and "LAPS: yes" in castel
     assert "constrained delegation to: WINTERFELL.NORTH.SEVENKINGDOMS.LOCAL" in castel
     assert "local admins: JON.SNOW@NORTH.SEVENKINGDOMS.LOCAL" in castel
+    assert "RBCD, may act on its behalf: JON.SNOW@NORTH.SEVENKINGDOMS.LOCAL" in castel
     assert notes[("10.1.10.11", "bloodhound.domain")] == (
         "domain NORTH.SEVENKINGDOMS.LOCAL\n"
         "kerberoastable: JON.SNOW@NORTH.SEVENKINGDOMS.LOCAL\n"
