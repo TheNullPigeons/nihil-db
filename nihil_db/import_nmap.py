@@ -52,12 +52,17 @@ def _banner_domain(host: ET.Element) -> str | None:
     return None
 
 
-def _is_dc(host: ET.Element) -> bool:
-    names = {
+def _open_services(host: ET.Element) -> set[str]:
+    # nmap names filtered ports too (1433 -> ms-sql-s): only open ones say what the host runs.
+    return {
         port.find("service").attrib.get("name", "")
         for port in host.iterfind("./ports/port")
         if port.find("service") is not None and port.find("state[@state='open']") is not None
     }
+
+
+def _is_dc(host: ET.Element) -> bool:
+    names = _open_services(host)
     return "kerberos-sec" in names or any("ldap" in name for name in names)
 
 
@@ -148,6 +153,10 @@ def _ingest(session, workspace_id: int, hosts: list[ET.Element]) -> dict[str, in
             continue
 
         status = host.find("./status")
+        # With -Pn nmap calls every target up ("user-set"): one with nothing open is no evidence of a host.
+        assumed_up = status is not None and status.attrib.get("reason") == "user-set"
+        if assumed_up and not _open_services(host) and host.find("./hostscript") is None:
+            continue
         if status is not None and status.attrib.get("state") == "down":
             # Mark a known host down; never create one from a negative result.
             known = session.scalar(select(Host).where(Host.workspace_id == workspace_id, Host.ip == ip))
@@ -175,7 +184,7 @@ def _ingest(session, workspace_id: int, hosts: list[ET.Element]) -> dict[str, in
         roles = ",".join(
             role for role, present in (
                 ("DC", _is_dc(host)),
-                ("MSSQL", any(s.attrib.get("name") == "ms-sql-s" for s in host.iterfind("./ports/port/service"))),
+                ("MSSQL", "ms-sql-s" in _open_services(host)),
             ) if present
         )
         stored_host = upsert_host(

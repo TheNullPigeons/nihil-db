@@ -1026,3 +1026,20 @@ def test_apply_scope_checks_ranges_names_and_target_files(tmp_path, monkeypatch)
         "ghost.invalid: cannot resolve it, not checked against the scope.",
         "10.5.0.1 is not fully inside the scope.",
     ]
+
+
+def test_nmap_pn_phantoms_and_filtered_ports_are_not_evidence(db_home):
+    from nihil_db.import_nmap import import_nmap_xml
+    from nihil_db.services import hosts_list, workspace_init
+
+    workspace_init("ws")
+    xml = db_home / "pn.xml"
+    xml.write_text("""<nmaprun>
+<host><status state="up" reason="user-set"/><address addr="10.0.0.22" addrtype="ipv4"/><ports>
+<port protocol="tcp" portid="1433"><state state="filtered"/><service name="ms-sql-s"/></port></ports></host>
+<host><status state="up" reason="user-set"/><address addr="10.0.0.11" addrtype="ipv4"/><ports>
+<port protocol="tcp" portid="88"><state state="open"/><service name="kerberos-sec"/></port>
+<port protocol="tcp" portid="1433"><state state="filtered"/><service name="ms-sql-s"/></port></ports></host>
+</nmaprun>""")
+    import_nmap_xml(str(xml))
+    assert {h.ip: h.roles for h in hosts_list()} == {"10.0.0.11": "DC"}
