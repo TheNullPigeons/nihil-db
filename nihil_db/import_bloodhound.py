@@ -15,10 +15,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from nihil_db.db import get_session
-from nihil_db.models import Host
+from nihil_db.models import Host, Note
 from nihil_db.nhi import nhi_accounts
 from nihil_db.services import merge_roles, require_workspace, upsert_host, upsert_note
 
@@ -237,6 +237,7 @@ def _domain_note(users: list[dict], domain: str, domain_object: dict | None, add
     return "\n".join([f"domain {domain}"] + lines) if lines else None
 
 
+NHI_NOTE = "bloodhound.nhi"
 EVERYONE = ("S-1-1-0", "S-1-5-11")  # Everyone, Authenticated Users (BloodHound prefixes them with the domain)
 
 
@@ -278,7 +279,7 @@ def _nhi_lines(computer: dict, nhi_users: dict[str, set[str]], names: dict[str, 
                 how = "" if sid in via else " via " + ", ".join(dict.fromkeys(names.get(m, m) for m in via))
                 reached.append(title + how)
         if reached:
-            lines.append(f"nhi credential {names.get(sid, sid)}: " + "; ".join(reached))
+            lines.append(f"{names.get(sid, sid)}: " + "; ".join(reached))
     return lines
 
 
@@ -364,8 +365,13 @@ def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
             if props.get("operatingsystem"):
                 host.operating_system = props["operatingsystem"]  # AD's OS beats scanner guesses
             session.flush()
-            note = "\n".join([_computer_note(computer, name, names, collected_at)] + _nhi_lines(computer, nhi_users, names))
-            upsert_note(session, workspace.id, host.id, None, "bloodhound", note)
+            upsert_note(session, workspace.id, host.id, None, "bloodhound", _computer_note(computer, name, names, collected_at))
+            # Apart, so host show can put them up front; dropped when nhi no longer reaches the host.
+            if access := _nhi_lines(computer, nhi_users, names):
+                upsert_note(session, workspace.id, host.id, None, NHI_NOTE, "\n".join(access))
+            else:
+                session.execute(delete(Note).where(
+                    Note.host_id == host.id, Note.service_id.is_(None), Note.ntype == NHI_NOTE))
             if _is_dc(computer) and props.get("domain"):
                 dcs.append((host, str(props["domain"])))
         # After the loop: every computer must be seen before the DC's note lists those without an address.

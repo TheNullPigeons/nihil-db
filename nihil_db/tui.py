@@ -11,7 +11,7 @@ from textual.screen import ModalScreen
 from textual.strip import Strip
 from textual.widgets import Button, DataTable, Footer, Header, Input, Label, OptionList, Static, TabbedContent, TabPane
 
-from nihil_db.nhi import nhi_host_access
+from nihil_db.nhi import host_access
 from nihil_db.services import (
     MissingWorkspaceError,
     current_workspace_name,
@@ -321,13 +321,15 @@ class NihilDbTUI(App[None]):
             lines = [f"{k}: {v}" for k, v in (
                 ("hostname", record.hostname), ("os", record.operating_system), ("mac", record.mac),
                 ("state", record.state), ("note", record.note)) if v]
+            notes = notes_list(ip=ip)
+            if access := host_access(ip, record.hostname, [n for n, *_ in notes]):
+                lines += ["", "Access with nhi credentials:"] + [f"  {line}" for line in access]
             lines += ["", "Services:"] + [
                 f"  {s.port}/{s.protocol}  {s.name or '-'}  {s.banner or ''}" for s, sip in services_list() if sip == ip
             ]
-            for note, _, port, _ in notes_list(ip=ip):
-                lines += ["", f"[{note.ntype}]" + (f" port {port}" if port else ""), note.data]
-            if access := nhi_host_access(ip, record.hostname):
-                lines += ["", "nhi credentials:"] + [f"  {line}" for line in access]
+            for note, _, port, _ in notes:
+                if note.ntype != "bloodhound.nhi":  # shown above
+                    lines += ["", f"[{note.ntype}]" + (f" port {port}" if port else ""), note.data]
             self.push_screen(DetailScreen(ip, "\n".join(lines)))
         elif self._tab == "services":
             service, ip = record

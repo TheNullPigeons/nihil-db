@@ -1199,10 +1199,22 @@ def test_bloodhound_flags_access_for_nhi_credentials(db_home):
     hosts_add("10.1.10.12", hostname="castelblack.north.sevenkingdoms.local")
     import_bloodhound([str(db_home / f"{kind}.json") for kind in data], resolve=False)
 
-    note = [n.data for n, *_ in notes_list()][0].splitlines()
-    assert f"nhi credential JON.SNOW@{d}: RDP users; WinRM users via {d}-S-1-5-11; RBCD" in note
-    assert f"nhi credential BRANDON.STARK@{d}: local admins via DOMAIN ADMINS@{d}; WinRM users via {d}-S-1-5-11" in note
+    note = {n.ntype: n.data for n, *_ in notes_list()}["bloodhound.nhi"].splitlines()
+    assert f"JON.SNOW@{d}: RDP users; WinRM users via {d}-S-1-5-11; RBCD" in note
+    assert f"BRANDON.STARK@{d}: local admins via DOMAIN ADMINS@{d}; WinRM users via {d}-S-1-5-11" in note
     assert not any("ARYA" in line for line in note)
+
+    from typer.testing import CliRunner
+
+    from nihil_db.cli import app
+
+    out = CliRunner().invoke(app, ["host", "show", "10.1.10.12"]).output
+    assert out.index("Access with nhi credentials") < out.index("[bloodhound]")  # up front
+    assert f"JON.SNOW@{d}: RDP users" in out and "[bloodhound.nhi]" not in out  # not repeated below
+
+    (nhi / "config.json").write_text(json.dumps({"db_path": str(nhi / "history.db"), "current_engagement": "none"}))
+    import_bloodhound([str(db_home / f"{kind}.json") for kind in data], resolve=False)
+    assert "bloodhound.nhi" not in {n.ntype for n, *_ in notes_list()}  # nhi reaches nothing any more
 
 
 def test_note_severity(db_home, tmp_path):
@@ -1397,3 +1409,4 @@ def test_host_show_lists_nhi_access(db_home):
     assert "Administrator: local account of CASTELBLACK" in out
     assert "arya" not in out  # another engagement
     assert "nhi credentials" not in CliRunner().invoke(app, ["host", "show", "10.1.10.11"]).output
+    assert out.index("Access with nhi credentials") < out.index("10.1.10.12") + 200  # right under the host

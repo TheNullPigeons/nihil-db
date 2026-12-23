@@ -49,6 +49,15 @@ def nhi_accounts() -> set[tuple[str, str]]:
     return accounts
 
 
+def host_access(ip: str, hostnames: str | None, notes) -> list[str]:
+    """Every way in nhi's credentials give to this host: live from nhi, then what BloodHound showed."""
+    lines = nhi_host_access(ip, hostnames)
+    for note in notes:
+        if note.ntype == "bloodhound.nhi":
+            lines += [f"{line} (BloodHound)" for line in note.data.splitlines()]
+    return lines
+
+
 def nhi_host_access(ip: str, hostnames: str | None) -> list[str]:
     """What nhi knows gives access to this host: links nxc confirmed, and local accounts of the machine."""
     lines = [
