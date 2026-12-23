@@ -1,4 +1,4 @@
-nihil-db (`ndb`) is the rootless pentest database for Nihil containers, a lightweight stand-in for the msfdb workspace model. It keeps isolated workspaces of hosts, services, and notes in a single SQLite file, feeds them from nmap, masscan, Nessus, NetExec, BloodHound, Certipy, Metasploit, naabu, httpx, and nuclei, and hands them back to your tools as target lists. It ships with a terminal interface for browsing a workspace during an engagement.
+nihil-db (`ndb`) is the rootless pentest database for Nihil containers, a lightweight stand-in for the msfdb workspace model. It keeps isolated workspaces of hosts, services, and notes in a single SQLite file, feeds them from nmap, masscan, Nessus, NetExec, BloodHound, Certipy, Metasploit, naabu, httpx, and nuclei, and hands them back to your tools as target lists. It ships with an interactive console (`ndb` alone) and a terminal interface for browsing a workspace during an engagement.
 
 Want to know more? Go to the [project website](https://thenullpigeons.org).
 

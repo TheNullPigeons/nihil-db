@@ -55,7 +55,6 @@ from nihil_db.services import (
 from nihil_db.validators import since_cutoff, validate_ip, validate_port, validate_protocol
 
 app = typer.Typer(
-    no_args_is_help=True,
     help="nihil-db: rootless msfdb-style pentest workspaces fed by nmap, Nessus, NetExec and ProjectDiscovery tools.",
     context_settings={"help_option_names": ["-h", "--help"]},
 )
@@ -189,13 +188,29 @@ def _print_version(value: bool) -> None:
         raise typer.Exit()
 
 
-@app.callback()
+@app.callback(invoke_without_command=True)
 def main(
+    ctx: typer.Context,
     version: bool = typer.Option(
         False, "--version", "-V", callback=_print_version, is_eager=True, help="Show the version and exit."
     ),
 ) -> None:
     ensure_default_workspace()
+    if ctx.invoked_subcommand is None:
+        # Alone in a terminal: the console. Piped or scripted: the help, as before.
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            console_cmd()
+        else:
+            console.print(ctx.get_help())
+        raise typer.Exit()
+
+
+@app.command("console", rich_help_panel="Browse")
+def console_cmd() -> None:
+    """Interactive console: ndb commands without the prefix, Tab completion, history (also: ndb alone)."""
+    from nihil_db.console import run_console
+
+    run_console(app)
 
 
 app.add_typer(workspace_app, name="workspace", rich_help_panel="Manage")

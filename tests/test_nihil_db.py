@@ -1320,3 +1320,44 @@ def test_owned_hosts(db_home):
     assert runner.invoke(app, ["host", "owned", "10.0.0.6"]).exit_code == 0
     assert runner.invoke(app, ["host", "owned", "10.0.0.6", "--no"]).exit_code == 0
     assert hosts_list(owned=True) == []
+
+
+def test_console_runs_commands_and_completes(db_home, capsys):
+    import io
+
+    from nihil_db.cli import app
+    from nihil_db.console import Console
+    from nihil_db.services import hosts_list, workspace_init
+
+    workspace_init("goad")
+    session = io.StringIO(
+        "\n"  # an empty line must not repeat anything
+        "host add 10.0.0.5 -n dc01.corp.local\n"
+        "hosts -f ips\n"
+        "hosts --bogus\n"  # a usage error is shown, the console goes on
+        "note add 10.0.0.5 'two words'\n"
+        "note add 10.0.0.5 'unclosed\n"
+        "workspace add other\n"
+        "exit\n"
+        "hosts\n"  # after exit: never run
+    )
+    console = Console(app, stdin=session, stdout=io.StringIO())
+    console.use_rawinput = False
+    prompts = []
+    original = console.postcmd
+    console.postcmd = lambda stop, line: (original(stop, line), prompts.append(console.prompt))[0]
+    console.cmdloop()
+
+    out = capsys.readouterr()
+    assert "10.0.0.5\n" in out.out
+    assert "No such option" in out.err
+    assert "No closing quotation" in console.stdout.getvalue()
+    assert prompts[0] == "ndb(goad)> " and prompts[-1] == "ndb(other)> "  # workspace add switches to it
+    workspace_init("goad")
+    assert [h.ip for h in hosts_list()] == ["10.0.0.5"]
+
+    assert "hosts " in console.completenames("ho")
+    assert console.completedefault("sh", "host sh", 5, 7) == ["show "]
+    assert "10.0.0.5 " in console.completedefault("10", "host show 10", 10, 12)
+    assert "--owned " in console.completedefault("--ow", "hosts --ow", 6, 10)
+    assert {"goad ", "other "} <= set(console.completedefault("", "workspace use ", 14, 14))
