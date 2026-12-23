@@ -748,7 +748,7 @@ def test_host_names_accumulate_and_export_as_etc_hosts(db_home):
     hosts_add("10.0.0.5", hostname="app.corp.local")
     hosts_add("10.0.0.5", hostname="corp.local")  # already known: no duplicate
     hosts_add("10.0.0.9")
-    assert hosts_list()[0].hostname == "dc01.corp.local, corp.local, app.corp.local"
+    assert hosts_list()[0].hostname == "dc01.corp.local, app.corp.local, corp.local"  # most qualified first
     hosts_add("10.0.0.5", hostname="dc01.corp.local, corp.local", replace_names=True)  # drop a wrong name
     assert hosts_list()[0].hostname == "dc01.corp.local, corp.local"
     hosts_add("10.0.0.5", hostname="app.corp.local")

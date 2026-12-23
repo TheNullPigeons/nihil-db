@@ -150,13 +150,16 @@ def workspace_delete(name: str) -> None:
 # ---------------------------------------------------------------------------
 
 def merge_names(existing: str | None, new: str | None) -> str | None:
-    """Union of comma-separated host names, first seen first: a host keeps every name it was given."""
+    """Union of comma-separated host names: a host keeps every name it was given.
+
+    Most qualified first (the FQDN before the domain or the short name), first seen first among equals.
+    """
     names: list[str] = []
     for name in f"{existing or ''},{new or ''}".split(","):
         name = name.strip()
         if name and name.lower() not in (n.lower() for n in names):
             names.append(name)
-    return ", ".join(names) or None
+    return ", ".join(sorted(names, key=lambda n: -n.count("."))) or None
 
 
 def merge_roles(existing: str | None, new: str | None) -> str | None:
