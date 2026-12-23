@@ -19,6 +19,7 @@ from sqlalchemy import select
 
 from nihil_db.db import get_session
 from nihil_db.models import Host
+from nihil_db.nhi import nhi_accounts
 from nihil_db.services import merge_roles, require_workspace, upsert_host, upsert_note
 
 
@@ -236,6 +237,51 @@ def _domain_note(users: list[dict], domain: str, domain_object: dict | None, add
     return "\n".join([f"domain {domain}"] + lines) if lines else None
 
 
+EVERYONE = ("S-1-1-0", "S-1-5-11")  # Everyone, Authenticated Users (BloodHound prefixes them with the domain)
+
+
+def _nhi_users(data: dict) -> dict[str, set[str]]:
+    """SID of each account nhi has a credential for -> itself plus every group it is in, nested ones included."""
+    accounts = nhi_accounts()
+    if not accounts:
+        return {}
+    parents: dict[str, set[str]] = {}
+    for group in data.get("groups", []):
+        for member in _sids(group.get("Members")):
+            parents.setdefault(member, set()).add(group.get("ObjectIdentifier"))
+    found = {}
+    for user in data.get("users", []):
+        props = user.get("Properties") or {}
+        key = (str(props.get("samaccountname") or "").upper(), str(props.get("domain") or "").split(".")[0].upper())
+        if key not in accounts or not user.get("ObjectIdentifier"):
+            continue
+        sid = user["ObjectIdentifier"]
+        seen, todo = {sid}, [sid] + ([user["PrimaryGroupSID"]] if user.get("PrimaryGroupSID") else [])
+        while todo:
+            current = todo.pop()
+            seen.add(current)
+            todo += [g for g in parents.get(current, ()) if g and g not in seen]
+        found[sid] = seen
+    return found
+
+
+def _nhi_lines(computer: dict, nhi_users: dict[str, set[str]], names: dict[str, str]) -> list[str]:
+    """Which accounts nhi holds a credential for can reach this computer, and through what."""
+    rights = [(title, _local_group(computer, rid, legacy, english)) for title, rid, legacy, english in LOCAL_GROUPS]
+    rights.append(("RBCD", _sids(computer.get("AllowedToAct"))))
+    lines = []
+    for sid, groups in nhi_users.items():
+        reached = []
+        for title, members in rights:
+            via = [m for m in members if m in groups or m.endswith(EVERYONE)]
+            if via:
+                how = "" if sid in via else " via " + ", ".join(dict.fromkeys(names.get(m, m) for m in via))
+                reached.append(title + how)
+        if reached:
+            lines.append(f"nhi credential {names.get(sid, sid)}: " + "; ".join(reached))
+    return lines
+
+
 def known_hosts(session, workspace_id: int) -> dict[str, Host]:
     """Hosts of the workspace by lower-case FQDN and short name."""
     known: dict[str, Host] = {}
@@ -261,6 +307,7 @@ def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
     computers = data.get("computers", [])
     users = data.get("users", [])
     collected_at = _collected_at(data)
+    nhi_users = _nhi_users(data)
     domains = {str((d.get("Properties") or {}).get("name", "")).upper(): d for d in data.get("domains", [])}
     names = {
         o.get("ObjectIdentifier"): (o.get("Properties") or {}).get("name")
@@ -317,7 +364,8 @@ def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
             if props.get("operatingsystem"):
                 host.operating_system = props["operatingsystem"]  # AD's OS beats scanner guesses
             session.flush()
-            upsert_note(session, workspace.id, host.id, None, "bloodhound", _computer_note(computer, name, names, collected_at))
+            note = "\n".join([_computer_note(computer, name, names, collected_at)] + _nhi_lines(computer, nhi_users, names))
+            upsert_note(session, workspace.id, host.id, None, "bloodhound", note)
             if _is_dc(computer) and props.get("domain"):
                 dcs.append((host, str(props["domain"])))
         # After the loop: every computer must be seen before the DC's note lists those without an address.

@@ -26,6 +26,7 @@ SAMPLE_NMAP = """<?xml version="1.0"?>
 @pytest.fixture
 def db_home(tmp_path, monkeypatch):
     monkeypatch.setenv("NIHIL_DB_HOME", str(tmp_path))
+    monkeypatch.setenv("NIHIL_HISTORY_HOME", str(tmp_path / "nhi"))  # never read the real nhi database
     import nihil_db.config as config
     config._ensured_home = None  # reset the per-process home cache
     yield tmp_path
@@ -1148,3 +1149,56 @@ def test_import_certipy(db_home, tmp_path):
     path.write_text("{}")
     with pytest.raises(ValueError):
         import_certipy(str(path))
+
+
+def test_bloodhound_flags_access_for_nhi_credentials(db_home):
+    import json
+    import sqlite3
+
+    from nihil_db.import_bloodhound import import_bloodhound
+    from nihil_db.services import hosts_add, notes_list, workspace_init
+
+    nhi = db_home / "nhi"
+    nhi.mkdir()
+    (nhi / "config.json").write_text(json.dumps({"db_path": str(nhi / "history.db"), "current_engagement": "goad"}))
+    with sqlite3.connect(nhi / "history.db") as conn:
+        conn.executescript("""
+            CREATE TABLE engagements (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE credentials (id INTEGER PRIMARY KEY, engagement_id INTEGER, username TEXT, domain TEXT,
+                                      password TEXT);
+            INSERT INTO engagements VALUES (1, 'goad'), (2, 'other');
+            INSERT INTO credentials VALUES (1, 1, 'jon.snow', 'NORTH', 'x'),
+                                           (2, 1, 'brandon.stark', 'north.sevenkingdoms.local', 'x'),
+                                           (3, 2, 'arya.stark', 'NORTH', 'x');  -- another engagement
+        """)
+
+    sid = "S-1-5-21-1"
+    d = "NORTH.SEVENKINGDOMS.LOCAL"
+    user = lambda rid, sam: {"ObjectIdentifier": f"{sid}-{rid}", "PrimaryGroupSID": f"{sid}-513",
+                             "Properties": {"name": f"{sam.upper()}@{d}", "samaccountname": sam, "domain": d}}
+    data = {
+        "users": [user(1102, "jon.snow"), user(1103, "brandon.stark"), user(1104, "arya.stark")],
+        "groups": [
+            {"ObjectIdentifier": f"{sid}-512", "Properties": {"name": f"DOMAIN ADMINS@{d}"},
+             "Members": [{"ObjectIdentifier": f"{sid}-1200", "ObjectType": "Group"}]},
+            {"ObjectIdentifier": f"{sid}-1200", "Properties": {"name": f"STARKS@{d}"},
+             "Members": [{"ObjectIdentifier": f"{sid}-1103"}, {"ObjectIdentifier": f"{sid}-1104"}]},
+        ],
+        "computers": [{"ObjectIdentifier": f"{sid}-1001", "Properties": {"name": f"CASTELBLACK.{d}", "domain": d},
+                       "LocalGroups": [
+                           {"ObjectIdentifier": "S-1-5-21-9-544", "Results": [{"ObjectIdentifier": f"{sid}-512"}]},
+                           {"ObjectIdentifier": "S-1-5-21-9-555", "Results": [{"ObjectIdentifier": f"{sid}-1102"}]},
+                           {"ObjectIdentifier": "S-1-5-21-9-580", "Results": [{"ObjectIdentifier": f"{d}-S-1-5-11"}]},
+                       ],
+                       "AllowedToAct": [{"ObjectIdentifier": f"{sid}-1102"}]}],
+    }
+    for kind, items in data.items():
+        (db_home / f"{kind}.json").write_text(json.dumps({"meta": {"type": kind}, "data": items}))
+    workspace_init("goad")
+    hosts_add("10.1.10.12", hostname="castelblack.north.sevenkingdoms.local")
+    import_bloodhound([str(db_home / f"{kind}.json") for kind in data], resolve=False)
+
+    note = [n.data for n, *_ in notes_list()][0].splitlines()
+    assert f"nhi credential JON.SNOW@{d}: RDP users; WinRM users via {d}-S-1-5-11; RBCD" in note
+    assert f"nhi credential BRANDON.STARK@{d}: local admins via DOMAIN ADMINS@{d}; WinRM users via {d}-S-1-5-11" in note
+    assert not any("ARYA" in line for line in note)
