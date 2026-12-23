@@ -18,6 +18,7 @@ from nihil_db.services import (
     hosts_list,
     hosts_remove,
     hosts_set_owned,
+    host_tags,
     notes_list,
     notes_remove,
     require_workspace,
@@ -41,7 +42,7 @@ Ctrl+E        switch workspace
 
 
 # Lists and free text: a subsequence would match almost any of them, so they keep substring matching.
-SUBSTRING_COLUMNS = {"PORTS", "NOTE", "BANNER", "DATA"}
+SUBSTRING_COLUMNS = {"PORTS", "TAGS", "NOTE", "BANNER", "DATA"}
 
 
 def _matches(query: str, columns: tuple[str, ...], values: tuple[str, ...]) -> bool:
@@ -199,6 +200,7 @@ class NihilDbTUI(App[None]):
             hosts = hosts_list()
             services = services_list()
             notes = notes_list(findings=True)  # the rest is context, in each host's details
+            tags = host_tags()
         except MissingWorkspaceError as exc:
             self._status(str(exc))
             return
@@ -214,9 +216,9 @@ class NihilDbTUI(App[None]):
             return tuple("-" if v is None or v == "" else str(v) for v in values)
 
         self._data = {
-            "hosts": (("IP", "HOSTNAME", "ROLES", "OWNED", "OS", "PORTS", "SCOPE", "NOTE"), [
-                (h, cells(h.ip, h.hostname, h.roles, "yes" if h.owned else None, h.operating_system,
-                          ",".join(ports.get(h.ip, [])), scope_mark(h.ip), h.note))
+            "hosts": (("IP", "HOSTNAME", "ROLES", "OWNED", "TAGS", "OS", "PORTS", "SCOPE", "NOTE"), [
+                (h, cells(h.ip, h.hostname, h.roles, "yes" if h.owned else None, ",".join(tags.get(h.id, [])),
+                          h.operating_system, ",".join(ports.get(h.ip, [])), scope_mark(h.ip), h.note))
                 for h in hosts
             ]),
             "services": (("HOST", "PORT", "PROTO", "NAME", "BANNER"), [
@@ -319,7 +321,8 @@ class NihilDbTUI(App[None]):
         if self._tab == "hosts":
             ip = record.ip
             lines = [f"{k}: {v}" for k, v in (
-                ("hostname", record.hostname), ("os", record.operating_system), ("mac", record.mac),
+                ("hostname", record.hostname), ("tags", ", ".join(host_tags().get(record.id, []))),
+                ("os", record.operating_system), ("mac", record.mac),
                 ("state", record.state), ("note", record.note)) if v]
             notes = notes_list(ip=ip)
             if access := host_access(ip, record.hostname, [n for n, *_ in notes]):

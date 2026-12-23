@@ -35,6 +35,9 @@ from nihil_db.services import (
     hosts_list,
     hosts_remove,
     hosts_set_owned,
+    hosts_tag,
+    host_tags,
+    tags_count,
     scope_add,
     scope_checker,
     scope_list,
@@ -338,11 +341,13 @@ def hosts_cmd(
         None, "--in-scope/--out-of-scope", help="Only hosts inside (or outside) the workspace scope."
     ),
     owned: bool = typer.Option(None, "--owned/--not-owned", help="Only hosts marked owned (or not)."),
+    tag: str = typer.Option(None, "--tag", "-T", help="Only hosts with every one of these tags, e.g. smb-signing-off."),
     fmt: OutputFormat = typer.Option(OutputFormat.table, "--format", "-f", help="Output format."),
 ) -> None:
     """List hosts in the active workspace."""
     try:
-        rows = hosts_list(search=search, scope=scope, since=_since(since), role=role, owned=owned)
+        rows = hosts_list(search=search, scope=scope, since=_since(since), role=role, owned=owned, tag=tag)
+        tags = host_tags()
         if up:
             rows = [host for host in rows if host.state == "up"]
     except (MissingWorkspaceError, ValueError) as exc:
@@ -361,6 +366,7 @@ def hosts_cmd(
             "id": host.id, "ip": host.ip, "hostname": host.hostname, "os": host.operating_system,
             "roles": host.roles,
             "owned": host.owned if fmt in (OutputFormat.json, OutputFormat.csv) else ("yes" if host.owned else None),
+            "tags": tags.get(host.id, []) if fmt is OutputFormat.json else (",".join(tags.get(host.id, [])) or None),
             "ports": ",".join(ports.get(host.ip, [])) or None,
             "mac": host.mac, "state": host.state, "note": host.note,
         }
@@ -403,6 +409,35 @@ def host_owned_cmd(
     _ok(f"{host.ip} {'marked owned' if host.owned else 'no longer marked owned'}.")
 
 
+@host_app.command("tag")
+def host_tag_cmd(
+    target: str = typer.Argument(..., help="Host IP address or ID."),
+    tags: str = typer.Argument(..., help="Comma-separated tags, e.g. vpn-gateway,priority."),
+    remove: bool = typer.Option(False, "--rm", help="Take these tags off, whichever tool set them."),
+) -> None:
+    """Tag a host by hand (imports tag on their own: smb-signing-off, laps-off, esc8...)."""
+    try:
+        host = hosts_tag(target, tags, remove=remove)
+    except (MissingWorkspaceError, ValueError) as exc:
+        _fail(str(exc))
+    _ok(f"{host.ip}: tags {'removed' if remove else 'added'}.")
+
+
+@app.command("tags", rich_help_panel="Browse")
+def tags_cmd(fmt: OutputFormat = typer.Option(OutputFormat.table, "--format", "-f", help="Output format.")) -> None:
+    """Every tag in the workspace with its number of hosts (then: ndb hosts --tag TAG)."""
+    try:
+        rows = tags_count()
+    except MissingWorkspaceError as exc:
+        _fail(str(exc))
+    if fmt not in (OutputFormat.table, OutputFormat.json, OutputFormat.csv):
+        _fail(f"--format {fmt.value} does not apply to tags: ndb hosts --tag TAG -f {fmt.value}.")
+    if not rows and fmt is OutputFormat.table:
+        err_console.print("[yellow]No tag yet: nxc, nmap, BloodHound and Certipy imports set them.[/yellow]")
+        return
+    _emit(fmt, [{"tag": tag, "hosts": count} for tag, count in rows], f"Tags ({require_workspace().name})")
+
+
 @host_app.command("show")
 def host_show_cmd(ip: str = typer.Argument(..., help="Host IP address.")) -> None:
     """Everything known about one host: details, services, and notes in full."""
@@ -419,8 +454,8 @@ def host_show_cmd(ip: str = typer.Argument(..., help="Host IP address.")) -> Non
     out.append(host.ip, style="bold cyan")
     out.append("  OWNED\n" if host.owned else "\n", style="bold red")
     for label, value in (
-        ("hostname", host.hostname), ("roles", host.roles), ("os", host.operating_system), ("mac", host.mac),
-        ("state", host.state), ("note", host.note),
+        ("hostname", host.hostname), ("roles", host.roles), ("tags", ", ".join(host_tags().get(host.id, []))),
+        ("os", host.operating_system), ("mac", host.mac), ("state", host.state), ("note", host.note),
     ):
         if value:
             out.append(f"  {label:<9}", style="dim").append(f"{value}\n")

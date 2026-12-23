@@ -8,7 +8,7 @@ import sqlite3
 from pathlib import Path
 
 from nihil_db.db import get_session
-from nihil_db.services import require_workspace, upsert_host, upsert_note, upsert_service
+from nihil_db.services import require_workspace, sync_tags, upsert_host, upsert_note, upsert_service
 
 NXC_HOME = Path(os.environ.get("NXC_PATH", "~/.nxc")).expanduser()  # nxc's own override
 
@@ -31,6 +31,26 @@ FLAGS = (
     "dc", "signing", "smbv1", "spooler", "zerologon", "petitpotam",
     "signing_required", "channel_binding", "nla", "encryptionReq", "root_escape", "instances",
 )
+
+
+# (column, tag, value that sets the tag) per protocol; a column nxc left empty changes nothing.
+TAG_FLAGS = {
+    "smb": (("signing", "smb-signing-off", False), ("smbv1", "smbv1", True), ("spooler", "spooler", True),
+            ("zerologon", "zerologon", True), ("petitpotam", "petitpotam", True)),
+    "ldap": (("signing_required", "ldap-signing-off", False),),
+    "rdp": (("nla", "rdp-nla-off", False),),
+}
+
+
+def _tags(proto: str, row: dict) -> tuple[list[str], list[str]]:
+    """(present, absent) tags this nxc row tells about."""
+    present, absent = [], []
+    for column, tag, when in TAG_FLAGS.get(proto, ()):
+        if row.get(column) is not None:
+            (present if bool(row[column]) == when else absent).append(tag)
+    if proto == "ldap" and row.get("channel_binding") is not None:
+        (present if row["channel_binding"] == "Never" else absent).append("ldap-channel-binding-off")
+    return present, absent
 
 
 def active_workspace_dir() -> Path:
@@ -124,5 +144,8 @@ def import_nxc(workspace_dir: str | None = None) -> dict[str, int]:
                 flags = " ".join(f"{key}={_flag(key, row[key])}" for key in FLAGS if row.get(key) is not None)
                 if flags:
                     upsert_note(session, workspace.id, host.id, service, f"nxc.{proto}", flags)
+                present, absent = _tags(proto, row)
+                if present or absent:
+                    sync_tags(session, workspace.id, host.id, f"nxc.{proto}", present, absent)
         session.commit()
     return {"hosts": len(host_ids), "services": len(services), "skipped": skipped}

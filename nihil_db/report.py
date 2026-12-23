@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from nihil_db.services import SEVERITIES, hosts_list, notes_list, require_workspace, scope_list, services_list
+from nihil_db.services import SEVERITIES, host_tags, hosts_list, notes_list, require_workspace, scope_list, services_list
 
 
 def _cell(value) -> str:
@@ -29,6 +29,7 @@ def _longest_backtick_run(text: str) -> int:
 def markdown_report(scope: bool | None = None) -> str:
     workspace = require_workspace()
     hosts = hosts_list(scope=scope)
+    tags = host_tags()
     services: dict[str, list] = {}
     for service, ip in services_list(include_closed=False):
         services.setdefault(ip, []).append(service)
@@ -68,6 +69,8 @@ def markdown_report(scope: bool | None = None) -> str:
         lines += ["", f"## {title}", ""]
         if host.owned:
             lines.append("- **Owned**")
+        if tags.get(host.id):
+            lines.append(f"- **Tags**: {', '.join(tags[host.id])}")
         for label, value in (("OS", host.operating_system), ("MAC", host.mac), ("State", host.state), ("Note", host.note)):
             if value:
                 lines.append(f"- **{label}**: {_cell(value)}")

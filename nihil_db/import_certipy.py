@@ -10,7 +10,7 @@ from pathlib import Path
 
 from nihil_db.db import get_session
 from nihil_db.import_bloodhound import known_hosts, resolve_name
-from nihil_db.services import merge_roles, require_workspace, upsert_host, upsert_note
+from nihil_db.services import merge_roles, require_workspace, sync_tags, upsert_host, upsert_note
 
 
 def _items(section) -> list[dict]:
@@ -82,11 +82,14 @@ def import_certipy(path: str, resolve: bool = True) -> dict[str, int]:
             upsert_note(session, workspace.id, host.id, None, f"certipy.ca:{name}", _ca_note(ca),
                         "high" if vulnerable else "info")
             counts["cas"] += 1
+            escs = set(ca["[!] Vulnerabilities"]) if vulnerable else set()
             for template in templates:
                 if name in (template.get("Certificate Authorities") or []):
+                    escs |= set(template["[!] Vulnerabilities"])
                     upsert_note(session, workspace.id, host.id, None,
                                 f"certipy.template:{template.get('Template Name', '?')}", _template_note(template),
                                 "high")  # only templates certipy calls vulnerable for this account get here
                     counts["templates"] += 1
+            sync_tags(session, workspace.id, host.id, "certipy", [e.lower() for e in escs])  # esc1, esc8...
         session.commit()
     return counts

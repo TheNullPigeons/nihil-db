@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from nihil_db.db import get_session
 from nihil_db.models import Host, Note, ScopeEntry, Service
-from nihil_db.services import normalize_severity, require_workspace, upsert_host, upsert_service
+from nihil_db.services import normalize_severity, require_workspace, sync_tags, upsert_host, upsert_service
 from nihil_db.validators import validate_network
 
 FORMAT = "nihil-db"
@@ -27,7 +27,7 @@ def export_workspace() -> dict:
         hosts = session.scalars(
             select(Host)
             .where(Host.workspace_id == workspace.id)
-            .options(selectinload(Host.services).selectinload(Service.notes), selectinload(Host.notes))
+            .options(selectinload(Host.services).selectinload(Service.notes), selectinload(Host.notes), selectinload(Host.tags))
         ).all()
         return {
             "format": FORMAT,
@@ -47,6 +47,7 @@ def export_workspace() -> dict:
                     "note": host.note,
                     "roles": host.roles,
                     **({"owned": True} if host.owned else {}),
+                    **({"tags": [{"tag": t.tag, "source": t.source} for t in host.tags]} if host.tags else {}),
                     "notes": _notes([n for n in host.notes if n.service_id is None]),
                     "services": [
                         {
@@ -127,6 +128,10 @@ def import_workspace(payload: dict) -> dict[str, int]:
             )
             if record.get("owned") is True:  # a teammate's mark adds to ours, never removes it
                 host.owned = True
+            for tag in record.get("tags") or []:  # added, never removed, like owned
+                if not isinstance(tag, dict) or not _str_or_none(tag, "tag"):
+                    raise ValueError(f"A tag needs a name: {tag!r}.")
+                sync_tags(session, workspace.id, host.id, _str_or_none(tag, "source") or "manual", [tag["tag"]], absent=())
             session.flush()
             hosts += 1
             notes += _merge_notes(session, workspace.id, host.id, None, record.get("notes"))

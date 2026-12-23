@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from nihil_db.config import load_config, save_config
 from nihil_db.db import get_session, init_db
-from nihil_db.models import Host, Note, ScopeEntry, Service, Workspace, now_utc
+from nihil_db.models import Host, HostTag, Note, ScopeEntry, Service, Workspace, now_utc
 from nihil_db.validators import parse_ports, require_non_empty, validate_ip, validate_network, validate_port, validate_protocol
 
 
@@ -134,7 +135,7 @@ def workspace_delete(name: str) -> None:
         if entry is None:
             raise MissingWorkspaceError(f"Workspace '{name}' does not exist.")
         # Bulk deletes, children first: an ORM cascade would load every row of the workspace.
-        for model in (Note, Service, Host, ScopeEntry):
+        for model in (HostTag, Note, Service, Host, ScopeEntry):
             session.execute(delete(model).where(model.workspace_id == entry.id))
         session.execute(delete(Workspace).where(Workspace.id == entry.id))
         session.commit()
@@ -277,7 +278,7 @@ def _contains_any(text: str, *columns):
 
 def hosts_list(
     search: str | None = None, scope: bool | None = None, since=None, role: str | None = None,
-    owned: bool | None = None,
+    owned: bool | None = None, tag: str | None = None,
 ) -> list[Host]:
     """Hosts of the active workspace in numeric IP order; search matches ip/hostname/os/note."""
     init_db()
@@ -288,6 +289,10 @@ def hosts_list(
             stmt = stmt.where(Host.created_at >= since)
         if owned is not None:
             stmt = stmt.where(Host.owned.is_(owned))
+        for name in (tag or "").split(","):  # every tag given, through the (workspace, tag) index
+            if name.strip():
+                stmt = stmt.where(Host.id.in_(select(HostTag.host_id).where(
+                    HostTag.workspace_id == workspace.id, HostTag.tag == normalize_tag(name))))
         if search:
             stmt = stmt.where(
                 _contains_any(search, Host.ip, Host.hostname, Host.operating_system, Host.note)
@@ -298,6 +303,79 @@ def hosts_list(
     if role:
         rows = [h for h in rows if has_role(h, role)]
     return sorted(_scope_filter(rows, lambda h: h.ip, scope), key=lambda h: _ip_key(h.ip))
+
+
+TAG = re.compile(r"[a-z0-9][a-z0-9._:-]{0,63}")
+
+
+def normalize_tag(tag: str) -> str:
+    tag = str(tag).strip().lower()
+    if not TAG.fullmatch(tag):
+        raise ValueError(f"Invalid tag {tag!r}: letters, digits, . _ : - (64 at most).")
+    return tag
+
+
+def sync_tags(session: Session, workspace_id: int, host_id: int, source: str, present, absent=None) -> None:
+    """Give the host the present tags from this source and take the absent ones off. Caller commits.
+
+    absent=None means the source saw the whole picture: any other tag it had set goes.
+    """
+    present = {normalize_tag(t) for t in present}
+    rows = {t.tag: t for t in session.scalars(select(HostTag).where(HostTag.host_id == host_id, HostTag.source == source))}
+    gone = set(rows) - present if absent is None else {normalize_tag(t) for t in absent} - present
+    for tag in gone & set(rows):
+        session.delete(rows[tag])
+    for tag in present - set(rows):
+        session.add(HostTag(workspace_id=workspace_id, host_id=host_id, tag=tag, source=source))
+
+
+def host_tags() -> dict[int, list[str]]:
+    """Host ID -> its tags, sorted, every source together, for the active workspace."""
+    init_db()
+    workspace = require_workspace()
+    tags: dict[int, set[str]] = {}
+    with get_session() as session:
+        for host_id, tag in session.execute(
+            select(HostTag.host_id, HostTag.tag).where(HostTag.workspace_id == workspace.id)
+        ):
+            tags.setdefault(host_id, set()).add(tag)
+    return {host_id: sorted(values) for host_id, values in tags.items()}
+
+
+def tags_count() -> list[tuple[str, int]]:
+    """(tag, number of hosts) in the active workspace, most common first."""
+    init_db()
+    workspace = require_workspace()
+    with get_session() as session:
+        rows = session.execute(
+            select(HostTag.tag, func.count(func.distinct(HostTag.host_id)))
+            .where(HostTag.workspace_id == workspace.id)
+            .group_by(HostTag.tag)
+        ).all()
+    return sorted(((tag, count) for tag, count in rows), key=lambda r: (-r[1], r[0]))
+
+
+def hosts_tag(target: str | int, tags: str, remove: bool = False) -> Host:
+    """Add tags to a host by hand (comma-separated), or take them off whoever set them."""
+    names = [normalize_tag(t) for t in tags.split(",") if t.strip()]
+    if not names:
+        raise ValueError("No tag given.")
+    init_db()
+    workspace = require_workspace()
+    target = str(target).strip()
+    match = Host.id == int(target) if target.isdigit() else Host.ip == validate_ip(target)
+    with get_session(write=True) as session:
+        host = session.scalar(select(Host).where(match, Host.workspace_id == workspace.id))
+        if host is None:
+            raise ValueError(f"Host {target} does not exist in the active workspace.")
+        if remove:
+            session.execute(delete(HostTag).where(HostTag.host_id == host.id, HostTag.tag.in_(names)))
+        else:
+            sync_tags(session, workspace.id, host.id, "manual", names, absent=())
+        session.commit()
+        session.refresh(host)
+        session.expunge(host)
+        return host
 
 
 def hosts_set_owned(target: str | int, owned: bool = True) -> Host:

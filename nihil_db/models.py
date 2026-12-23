@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -48,6 +48,29 @@ class Host(Base):
     workspace: Mapped["Workspace"] = relationship(back_populates="hosts")
     services: Mapped[list["Service"]] = relationship(back_populates="host", cascade="all,delete")
     notes: Mapped[list["Note"]] = relationship(back_populates="host", cascade="all,delete")
+    tags: Mapped[list["HostTag"]] = relationship(back_populates="host", cascade="all,delete")
+
+
+class HostTag(Base):
+    """A property worth filtering hosts on (smb-signing-off, laps-off, esc8...), as one source last saw it.
+
+    Each tool owns its own rows, so a rescan can take a tag back off without touching another tool's.
+    """
+
+    __tablename__ = "host_tags"
+    __table_args__ = (
+        UniqueConstraint("host_id", "tag", "source", name="uq_host_tag_source"),
+        Index("ix_host_tags_workspace_tag", "workspace_id", "tag"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), nullable=False)
+    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id"), nullable=False, index=True)
+    tag: Mapped[str] = mapped_column(String(64), nullable=False)
+    source: Mapped[str] = mapped_column(String(32), nullable=False)  # nxc.smb, nmap, bloodhound, certipy, manual
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+    host: Mapped["Host"] = relationship(back_populates="tags")
 
 
 class Service(Base):

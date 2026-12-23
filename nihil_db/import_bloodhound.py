@@ -20,7 +20,7 @@ from sqlalchemy import delete, select
 from nihil_db.db import get_session
 from nihil_db.models import Host, Note
 from nihil_db.nhi import nhi_accounts
-from nihil_db.services import merge_roles, require_workspace, upsert_host, upsert_note
+from nihil_db.services import merge_roles, require_workspace, sync_tags, upsert_host, upsert_note
 
 
 def _load(paths: list[str]) -> dict[str, list[dict]]:
@@ -144,6 +144,21 @@ def _logon_line(props: dict, now: float) -> str | None:
     if days < STALE_DAYS:
         return None
     return f"stale: last logon {datetime.fromtimestamp(last, timezone.utc):%Y-%m-%d} ({days} days before collection)"
+
+
+def _computer_tags(computer: dict, now: float) -> list[str]:
+    """The note's actionable facts as tags, to filter hosts on (ndb hosts --tag laps-off)."""
+    props = computer.get("Properties") or {}
+    dc = _is_dc(computer)
+    checks = (
+        ("laps-off", not dc and props.get("haslaps") is False),  # DCs never have LAPS
+        ("unconstrained", not dc and props.get("unconstraineddelegation")),
+        ("constrained-delegation", computer.get("AllowedToDelegate")),
+        ("rbcd", computer.get("AllowedToAct")),
+        ("eol", END_OF_LIFE_OS.search(str(props.get("operatingsystem") or ""))),
+        ("stale", _logon_line(props, now)),
+    )
+    return [tag for tag, present in checks if present]
 
 
 def _computer_note(computer: dict, name: str, names: dict[str, str], now: float) -> str:
@@ -366,6 +381,7 @@ def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
                 host.operating_system = props["operatingsystem"]  # AD's OS beats scanner guesses
             session.flush()
             upsert_note(session, workspace.id, host.id, None, "bloodhound", _computer_note(computer, name, names, collected_at))
+            sync_tags(session, workspace.id, host.id, "bloodhound", _computer_tags(computer, collected_at))
             # Apart, so host show can put them up front; dropped when nhi no longer reaches the host.
             if access := _nhi_lines(computer, nhi_users, names):
                 upsert_note(session, workspace.id, host.id, None, NHI_NOTE, "\n".join(access))

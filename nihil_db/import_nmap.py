@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from nihil_db.db import get_session
 from nihil_db.models import Host
-from nihil_db.services import require_workspace, upsert_host, upsert_note, upsert_service
+from nihil_db.services import require_workspace, sync_tags, upsert_host, upsert_note, upsert_service
 from nihil_db.validators import ALLOWED_PROTOCOLS
 
 
@@ -94,6 +94,10 @@ def _store_scripts(session, workspace_id: int, host_id: int, service, scripts) -
         if script_id and output:
             upsert_note(session, workspace_id, host_id, service, f"nmap.{script_id}", output)
             stored += 1
+            if script_id == "smb2-security-mode" and "required" in output:  # "...enabled and required" / "...but not required"
+                off = "not required" in output
+                sync_tags(session, workspace_id, host_id, "nmap", ["smb-signing-off"] if off else [],
+                          [] if off else ["smb-signing-off"])
     return stored
 
 

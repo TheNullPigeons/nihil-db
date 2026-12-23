@@ -923,6 +923,11 @@ def test_import_bloodhound(db_home, monkeypatch):
     assert "stale: last logon 2023-11-14" in castel
     assert "(225 days before collection)" in castel  # measured from eddard's logon, not from today
     assert "end of life" not in dc and "stale" not in dc
+    from nihil_db.services import host_tags
+
+    by_ip = {h.ip: host_tags().get(h.id, []) for h in hosts_list()}
+    assert by_ip == {"10.1.10.11": [],  # a DC: neither LAPS nor its unconstrained delegation is news
+                     "10.1.10.22": ["constrained-delegation", "eol", "rbcd", "stale", "unconstrained"]}
     assert notes[("10.1.10.11", "bloodhound.domain")] == (
         "domain NORTH.SEVENKINGDOMS.LOCAL\n"
         "functional level: 2012 R2\n"
@@ -1142,6 +1147,9 @@ def test_import_certipy(db_home, tmp_path):
     assert notes["certipy.template:ESC1"].endswith("enrollable by: ESSOS.LOCAL\\Domain Users")
     assert set(notes) == {"certipy.ca:essos-CA", "certipy.template:ESC1"}
     assert {n.severity for n, *_ in notes_list()} == {"high"}
+    from nihil_db.services import host_tags
+
+    assert list(host_tags().values()) == [["esc1", "esc8"]]
 
     # A forest without AD CS: certipy writes strings instead of objects.
     path.write_text(json.dumps({"Certificate Authorities": "[!] Could not find any CAs",
@@ -1442,3 +1450,71 @@ def test_findings_hide_tool_output(db_home):
     assert "first line" in table and "second line" not in table  # one line per finding
     report = markdown_report()
     assert "iis-shortname" in report and "smb2-security-mode" not in report
+
+
+def test_host_tags(db_home, tmp_path):
+    import json
+    import sqlite3
+
+    from typer.testing import CliRunner
+
+    from nihil_db.cli import app
+    from nihil_db.exchange import export_workspace, import_workspace
+    from nihil_db.import_nmap import import_nmap_xml
+    from nihil_db.import_nxc import import_nxc
+    from nihil_db.services import host_tags, hosts_list, workspace_init
+
+    nxc = tmp_path / "nxc"
+    nxc.mkdir()
+    with sqlite3.connect(nxc / "smb.db") as conn:
+        conn.execute("CREATE TABLE hosts (id INTEGER PRIMARY KEY, ip VARCHAR, hostname VARCHAR, signing BOOLEAN,"
+                     " smbv1 BOOLEAN, spooler BOOLEAN)")
+        conn.executemany("INSERT INTO hosts (ip, hostname, signing, smbv1, spooler) VALUES (?,?,?,?,?)",
+                         [("10.0.0.5", "DC01", 1, 0, None), ("10.0.0.6", "WS01", 0, 1, 1)])
+    with sqlite3.connect(nxc / "ldap.db") as conn:
+        conn.execute("CREATE TABLE hosts (id INTEGER PRIMARY KEY, ip VARCHAR, signing_required BOOLEAN,"
+                     " channel_binding VARCHAR)")
+        conn.execute("INSERT INTO hosts (ip, signing_required, channel_binding) VALUES ('10.0.0.5', 0, 'Never')")
+
+    workspace_init("ws")
+    import_nxc(str(nxc))
+
+    def tags():
+        by_id = host_tags()
+        return {h.ip: by_id.get(h.id, []) for h in hosts_list()}
+
+    assert tags() == {"10.0.0.5": ["ldap-channel-binding-off", "ldap-signing-off"],
+                      "10.0.0.6": ["smb-signing-off", "smbv1", "spooler"]}
+    runner = CliRunner()
+    assert runner.invoke(app, ["hosts", "--tag", "smb-signing-off", "-f", "ips"]).output == "10.0.0.6\n"
+    assert runner.invoke(app, ["hosts", "-T", "smbv1,spooler", "-f", "ips"]).output == "10.0.0.6\n"  # all of them
+    assert runner.invoke(app, ["hosts", "-T", "smbv1,ldap-signing-off", "-f", "ips"]).output == ""
+
+    # nmap says signing is required on 10.0.0.6 too, but only nxc said it was off: each tool owns its tags.
+    xml = tmp_path / "scan.xml"
+    xml.write_text('<nmaprun><host><status state="up"/><address addr="10.0.0.6" addrtype="ipv4"/>'
+                   '<hostscript><script id="smb2-security-mode" output="3:1:1: Message signing enabled but not required"/>'
+                   '</hostscript></host></nmaprun>')
+    import_nmap_xml(str(xml))
+    with sqlite3.connect(nxc / "smb.db") as conn:  # the admin turned signing on
+        conn.execute("UPDATE hosts SET signing = 1 WHERE ip = '10.0.0.6'")
+    import_nxc(str(nxc))
+    assert "smb-signing-off" in tags()["10.0.0.6"]  # nmap still says so
+    xml.write_text(xml.read_text().replace("but not required", "and required"))
+    import_nmap_xml(str(xml))
+    assert "smb-signing-off" not in tags()["10.0.0.6"]
+
+    assert runner.invoke(app, ["host", "tag", "10.0.0.5", "Priority,vpn-gw"]).exit_code == 0
+    assert runner.invoke(app, ["host", "tag", "10.0.0.5", "bad tag!"]).exit_code != 0
+    assert runner.invoke(app, ["host", "tag", "10.0.0.5", "ldap-signing-off", "--rm"]).exit_code == 0
+    assert tags()["10.0.0.5"] == ["ldap-channel-binding-off", "priority", "vpn-gw"]
+    counts = {r["tag"]: r["hosts"] for r in json.loads(runner.invoke(app, ["tags", "-f", "json"]).output)}
+    assert counts == {"ldap-channel-binding-off": 1, "priority": 1, "vpn-gw": 1, "smbv1": 1, "spooler": 1}
+    assert json.loads(runner.invoke(app, ["hosts", "-f", "json"]).output)[0]["tags"][0] == "ldap-channel-binding-off"
+
+    exported = export_workspace()
+    workspace_init("copy")
+    import_workspace(exported)
+    assert tags()["10.0.0.5"] == ["ldap-channel-binding-off", "priority", "vpn-gw"]
+    assert runner.invoke(app, ["host", "rm", "10.0.0.5"]).exit_code == 0  # its tags go with it
+    assert "priority" not in {r["tag"] for r in json.loads(runner.invoke(app, ["tags", "-f", "json"]).output)}
