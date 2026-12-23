@@ -105,7 +105,13 @@ def _local_group(computer: dict, rid: str, legacy_key: str, english_name: str) -
 
 
 def _is_dc(computer: dict) -> bool:
-    return bool(computer.get("IsDC") or (computer.get("Properties") or {}).get("isdc"))
+    # bloodhound-ce-python sets neither flag: a primary group of Domain Controllers (516) or
+    # Read-only Domain Controllers (521) is what BloodHound CE itself goes by.
+    primary = str(computer.get("PrimaryGroupSID") or "")
+    return bool(
+        computer.get("IsDC") or (computer.get("Properties") or {}).get("isdc")
+        or primary.endswith("-516") or primary.endswith("-521")
+    )
 
 
 STALE_DAYS = 90

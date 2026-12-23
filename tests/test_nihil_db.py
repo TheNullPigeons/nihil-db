@@ -841,7 +841,8 @@ def test_import_bloodhound(db_home, monkeypatch):
 
     domain_sid = "S-1-5-21-1"
     computers = {"meta": {"type": "computers", "version": 5}, "data": [
-        {"ObjectIdentifier": f"{domain_sid}-1000", "IsDC": True,
+        # bloodhound-ce-python: no IsDC, only the Domain Controllers primary group.
+        {"ObjectIdentifier": f"{domain_sid}-1000", "PrimaryGroupSID": f"{domain_sid}-516",
          "Properties": {"name": "WINTERFELL.NORTH.SEVENKINGDOMS.LOCAL", "domain": "NORTH.SEVENKINGDOMS.LOCAL",
                         "operatingsystem": "Windows Server 2019 Datacenter", "enabled": True,
                         "unconstraineddelegation": True, "haslaps": False},
