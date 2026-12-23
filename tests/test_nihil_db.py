@@ -1361,3 +1361,39 @@ def test_console_runs_commands_and_completes(db_home, capsys):
     assert "10.0.0.5 " in console.completedefault("10", "host show 10", 10, 12)
     assert "--owned " in console.completedefault("--ow", "hosts --ow", 6, 10)
     assert {"goad ", "other "} <= set(console.completedefault("", "workspace use ", 14, 14))
+
+
+def test_host_show_lists_nhi_access(db_home):
+    import json
+    import sqlite3
+
+    from typer.testing import CliRunner
+
+    from nihil_db.cli import app
+    from nihil_db.services import hosts_add, workspace_init
+
+    nhi = db_home / "nhi"
+    nhi.mkdir()
+    (nhi / "config.json").write_text(json.dumps({"db_path": str(nhi / "history.db"), "current_engagement": "goad"}))
+    with sqlite3.connect(nhi / "history.db") as conn:
+        conn.executescript("""
+            CREATE TABLE engagements (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE credentials (id INTEGER PRIMARY KEY, engagement_id INTEGER, username TEXT, domain TEXT);
+            CREATE TABLE hosts (id INTEGER PRIMARY KEY, engagement_id INTEGER, ip TEXT);
+            CREATE TABLE access_links (id INTEGER PRIMARY KEY, engagement_id INTEGER, cred_id INTEGER, host_id INTEGER,
+                                       protocol TEXT, status TEXT, admin BOOLEAN);
+            INSERT INTO engagements VALUES (1, 'goad'), (2, 'other');
+            INSERT INTO credentials VALUES (1, 1, 'hodor', 'NORTH'), (2, 1, 'Administrator', 'CASTELBLACK'),
+                                           (3, 2, 'arya.stark', 'NORTH');
+            INSERT INTO hosts VALUES (1, 1, '10.1.10.12'), (2, 2, '10.1.10.12');
+            INSERT INTO access_links VALUES (1, 1, 1, 1, 'smb', 'valid', 1), (2, 2, 3, 2, 'smb', 'valid', 0);
+        """)
+    workspace_init("goad")
+    hosts_add("10.1.10.12", hostname="castelblack.north.sevenkingdoms.local")
+    hosts_add("10.1.10.11", hostname="winterfell.north.sevenkingdoms.local")
+
+    out = CliRunner().invoke(app, ["host", "show", "10.1.10.12"]).output
+    assert "hodor@NORTH: smb valid, admin" in out
+    assert "Administrator: local account of CASTELBLACK" in out
+    assert "arya" not in out  # another engagement
+    assert "nhi credentials" not in CliRunner().invoke(app, ["host", "show", "10.1.10.11"]).output

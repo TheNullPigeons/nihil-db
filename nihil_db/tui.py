@@ -11,6 +11,7 @@ from textual.screen import ModalScreen
 from textual.strip import Strip
 from textual.widgets import Button, DataTable, Footer, Header, Input, Label, OptionList, Static, TabbedContent, TabPane
 
+from nihil_db.nhi import nhi_host_access
 from nihil_db.services import (
     MissingWorkspaceError,
     current_workspace_name,
@@ -325,6 +326,8 @@ class NihilDbTUI(App[None]):
             ]
             for note, _, port, _ in notes_list(ip=ip):
                 lines += ["", f"[{note.ntype}]" + (f" port {port}" if port else ""), note.data]
+            if access := nhi_host_access(ip, record.hostname):
+                lines += ["", "nhi credentials:"] + [f"  {line}" for line in access]
             self.push_screen(DetailScreen(ip, "\n".join(lines)))
         elif self._tab == "services":
             service, ip = record

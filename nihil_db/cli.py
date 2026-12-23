@@ -19,6 +19,7 @@ from nihil_db.config import load_config
 from nihil_db.exchange import export_workspace, import_workspace
 from nihil_db.import_bloodhound import import_bloodhound
 from nihil_db.import_certipy import import_certipy
+from nihil_db.nhi import nhi_host_access
 from nihil_db.import_jsonl import import_jsonl
 from nihil_db.import_msf import import_msf
 from nihil_db.import_nessus import import_nessus
@@ -432,6 +433,9 @@ def host_show_cmd(ip: str = typer.Argument(..., help="Host IP address.")) -> Non
         where = f" {port}/{proto}" if port else ""
         out.append(f"\n[{note.ntype}]{where} #{note.id}\n", style="bold yellow")
         out.append(note.data + "\n")
+    if access := nhi_host_access(host.ip, host.hostname):
+        out.append("\nnhi credentials\n", style="bold magenta")
+        out.append("".join(f"  {line}\n" for line in access))
     console.print(out)
 
 
