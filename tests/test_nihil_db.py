@@ -1528,74 +1528,71 @@ def test_tui_map(db_home):
     import asyncio
 
     from nihil_db.db import get_session
-    from nihil_db.services import (
-        hosts_add, hosts_list, notes_add, require_workspace, services_add, sync_tags, upsert_note, workspace_init,
-    )
-    from nihil_db.tui import NihilDbTUI
-    from nihil_db.tui_map import SPLIT, group_hosts, host_domain
+    from nihil_db.services import hosts_add, hosts_list, notes_add, require_workspace, sync_tags, upsert_note, workspace_init
+    from nihil_db.tui import DetailScreen, NihilDbTUI
+    from nihil_db.tui_map import MAX_NETS, SPLIT, MapView, Node, children, host_domain
 
     workspace_init("ws")
-    dc = hosts_add("10.1.10.11", hostname="winterfell.north.corp.local, north.corp.local", roles="DC")
-    services_add(dc.id, 445, name="microsoft-ds")
+    kl = hosts_add("10.1.10.10", hostname="kingslanding.sevenkingdoms.local", roles="DC")
+    wf = hosts_add("10.1.10.11", hostname="winterfell.north.sevenkingdoms.local, north.sevenkingdoms.local", roles="DC")
+    hosts_add("10.1.10.12", hostname="castelblack.north.sevenkingdoms.local")
+    hosts_add("10.1.10.13", hostname="meereen.essos.local", roles="DC")
+    hosts_add("192.168.1.5")  # no domain: a subnet box
     notes_add("10.1.10.11", "zerologon", severity="critical")
-    hosts_add("10.1.10.12", hostname="castelblack.north.corp.local")
-    hosts_add("192.168.1.5")  # no domain: grouped by subnet
     with get_session(write=True) as session:
         ws = require_workspace().id
-        sync_tags(session, ws, dc.id, "nxc.smb", ["smb-signing-off"])
-        upsert_note(session, ws, dc.id, None, "bloodhound.domain",
-                    "domain north.corp.local\ntrusts: CORP.LOCAL (ParentChild, Bidirectional)")
+        sync_tags(session, ws, wf.id, "nxc.smb", ["smb-signing-off"])
+        upsert_note(session, ws, kl.id, None, "bloodhound.domain",
+                    "domain sevenkingdoms.local\ntrusts: ESSOS.LOCAL (Forest, Bidirectional); NORTH.SEVENKINGDOMS.LOCAL (ParentChild, Bidirectional)")
         session.commit()
-
-    assert host_domain(hosts_list()[0]) == "north.corp.local"
-    assert [name for name, _ in group_hosts(hosts_list())] == ["north.corp.local", "192.168.1.0/24"]
+    assert host_domain(hosts_list()[1]) == "north.sevenkingdoms.local"
 
     async def scenario() -> None:
         app = NihilDbTUI()
-        async with app.run_test(size=(160, 40)) as pilot:
+        async with app.run_test(size=(160, 50)) as pilot:
             await pilot.press("5")
-            tree = app.query_one("#map_tree")
-            assert app.focused is tree
-            domain = tree.root.children[0]
-            assert str(domain.label).startswith("north.corp.local  2 hosts · 1 critical")
-            assert str(domain.children[0].label).startswith("trust  CORP.LOCAL")  # unfolded: two groups only
-            winterfell = domain.children[1]
-            assert "[DC]" in str(winterfell.label) and "smb-signing-off" in str(winterfell.label)
-            assert not winterfell.children  # services and findings load when the host unfolds
-            tree.move_cursor(winterfell)
+            view = app.query_one(MapView)
+            assert app.focused is view
+            boxes = {n.key: n for n in view.nodes}
+            assert list(boxes) == ["essos.local", "north.sevenkingdoms.local", "sevenkingdoms.local", "192.168.1.0/24"]
+            assert boxes["north.sevenkingdoms.local"].y > boxes["sevenkingdoms.local"].y  # child below its parent
+            assert boxes["essos.local"].y == boxes["sevenkingdoms.local"].y  # forests side by side
+            assert boxes["192.168.1.0/24"].y > boxes["north.sevenkingdoms.local"].y  # hosts without a domain last
+            assert [style for _, style in view.links] == ["dim", "magenta"]  # parent-child, then the forest trust
+            drawing = str(app.query_one("#map_canvas").render())
+            assert "north.sevenkingdoms.local" in drawing and "1 crit" in drawing and "┬" not in drawing[:50]
+
+            view.selected = list(boxes).index("north.sevenkingdoms.local")
             await pilot.press("enter")
-            await pilot.pause()
-            sections = [str(child.label) for child in winterfell.children]
-            assert sections == ["Findings (1)", "Services (1)"]
-            await pilot.press("j", "y")  # a detail line copies its host
+            assert [n.key for n in view.nodes] == ["10.1.10.11", "10.1.10.12"]  # DC first
+            assert "smb-signing-off" in str(app.query_one("#map_canvas").render())
+            await pilot.press("right")
+            assert view.selected_host.ip == "10.1.10.12"
+            await pilot.press("left", "y")
             assert app.clipboard == "10.1.10.11"
-            await pilot.press("o")  # owned, and the tree comes back unfolded where it was
+            await pilot.press("enter")
+            assert isinstance(app.screen, DetailScreen)
+            await pilot.press("escape")
+            await pilot.press("o", "r")  # owned, and a refresh stays where we were
             await pilot.pause()
-            winterfell = tree.root.children[0].children[1]
-            assert "OWNED" in str(winterfell.label) and winterfell.is_expanded
+            assert [n.key for n in view.path] == ["north.sevenkingdoms.local"] and view.selected_host.owned
             await pilot.press("d")  # never deletes from the map
-            assert len(hosts_list()) == 3
-            await pilot.press("slash")
-            assert not app.query_one("#search").display
+            assert len(hosts_list()) == 5
+            await pilot.press("backspace")
+            assert not view.path and view.nodes[view.selected].key == "north.sevenkingdoms.local"
+            await pilot.press("up")
+            assert view.nodes[view.selected].key == "sevenkingdoms.local"
 
     asyncio.run(scenario())
 
-    # A domain past SPLIT hosts unfolds into subnets first, so no level lists thousands of rows.
-    hosts = [type("H", (), {"ip": f"10.0.{i // 100}.{i % 100 + 1}", "hostname": f"h{i}.big.corp", "owned": False,
-                            "id": i, "roles": None})() for i in range(SPLIT + 1)]
-    from nihil_db.tui_map import MapBuilder
+    # Large workspaces: a big domain opens on its /24s, too many /24s gather in /16s, never thousands of boxes.
+    def fake(i, hostname):
+        return type("H", (), {"ip": f"10.{i // 25000}.{i // 100 % 250}.{i % 100 + 1}", "hostname": hostname,
+                              "owned": False, "id": i, "roles": None})()
 
-    class Node:
-        def __init__(self, data=None):
-            self.data, self.children = data, []
-
-        def add(self, label, data=None, expand=False):
-            self.children.append(Node(data))
-            return self.children[-1]
-
-        add_leaf = add
-
-    node = Node({"key": "big.corp", "hosts": hosts, "domain": "big.corp"})
-    MapBuilder(hosts, [], {}, [], {}).expand(node)
-    assert [c.data["key"] for c in node.children] == ["big.corp/10.0.0.0/24", "big.corp/10.0.1.0/24"]
-    assert [len(c.data["hosts"]) for c in node.children] == [SPLIT, 1]
+    domain = Node("domain", "big.corp", [fake(i, f"h{i}.big.corp") for i in range(SPLIT + 1)])
+    assert [n.key for n in children(domain)] == ["10.0.0.0/24", "10.0.1.0/24"]
+    wide = Node("domain", "wide.corp", [fake(i, f"h{i}.wide.corp") for i in range(0, 100 * (MAX_NETS + 1) * 260, 100)])
+    level = children(wide)
+    assert all(n.key.endswith("/16") for n in level) and len(level) == 68  # one box per /16, not 6,700 /24s
+    assert all(len(children(n)) <= 256 for n in level)
