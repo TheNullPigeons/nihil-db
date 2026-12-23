@@ -956,13 +956,30 @@ def notes_cmd(
     not_seen: str = typer.Option(
         None, "--not-seen", help="Only not seen by an import in the last 30m, 2h, 1d... (gone since a rescan)."
     ),
-    show_all: bool = typer.Option(
-        False, "--all", "-a", help="Also tool output (NSE, fingerprints, AD facts), not only findings."
+    fmt: OutputFormat = typer.Option(OutputFormat.table, "--format", "-f", help="Output format."),
+) -> None:
+    """List every note: tool output (NSE, nxc, BloodHound...), findings and your own notes."""
+    _list_notes(False, search, ntype, port, ip, since, severity, not_seen, fmt)
+
+
+@app.command("findings", rich_help_panel="Browse")
+def findings_cmd(
+    search: str = typer.Option(None, "--search", "-S", help="Match note text or type."),
+    ntype: str = typer.Option(None, "--type", "-t", help="Note type contains, e.g. nuclei or certipy."),
+    port: str = typer.Option(None, "--port", "-p", help="Ports to keep, e.g. 80,443."),
+    ip: str = typer.Option(None, "--host", "-H", help="Only this host."),
+    since: str = typer.Option(None, "--since", help="Only first seen in the last 30m, 2h, 1d..."),
+    severity: str = typer.Option(None, "--severity", help="This level and above: low, medium, high, critical."),
+    not_seen: str = typer.Option(
+        None, "--not-seen", help="Only not seen by an import in the last 30m, 2h, 1d... (gone since a rescan)."
     ),
     fmt: OutputFormat = typer.Option(OutputFormat.table, "--format", "-f", help="Output format."),
 ) -> None:
-    """List findings (vulnerabilities, your notes); -a adds tool output (NSE, nxc, BloodHound...)."""
-    findings = not (show_all or ntype)  # asking for a type means wanting it, finding or not
+    """List findings only: vulnerabilities from low up, Metasploit vulns and your own notes."""
+    _list_notes(True, search, ntype, port, ip, since, severity, not_seen, fmt)
+
+
+def _list_notes(findings: bool, search, ntype, port, ip, since, severity, not_seen, fmt) -> None:
     try:
         rows = notes_list(search=search, ntype=ntype, ports=port, ip=ip, since=_since(since), severity=severity,
                           not_seen_since=_since(not_seen), findings=findings)
@@ -971,10 +988,10 @@ def notes_cmd(
     if fmt in (OutputFormat.targets, OutputFormat.urls, OutputFormat.etchosts):
         _fail(f"--format {fmt.value} does not apply to notes.")
     if not rows and fmt is OutputFormat.table:
-        hint = " Tool output too: ndb notes -a." if findings else ""
+        hint = " Every note: ndb notes." if findings else ""
         err_console.print(f"[yellow]No {'finding' if findings else 'note'} matches in this workspace.{hint}[/yellow]")
         return
-    full = fmt in (OutputFormat.json, OutputFormat.csv)
+    full = not findings or fmt in (OutputFormat.json, OutputFormat.csv)  # findings: one line each in a table
     records = [
         {
             "id": note.id, "host": host_ip, "port": port_number, "proto": proto,

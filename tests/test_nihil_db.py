@@ -497,7 +497,10 @@ def test_tui_browse_search_detail_delete(db_home):
             assert hosts.row_count == 2
             await pilot.press("1")
 
-            await pilot.press("3", "enter")  # notes tab, open the note
+            await pilot.press("4", "enter")  # notes tab, open the note
+            assert isinstance(app.screen, DetailScreen)
+            await pilot.press("escape")
+            await pilot.press("3", "enter")  # findings tab: the same note, a finding
             assert isinstance(app.screen, DetailScreen)
             await pilot.press("escape")
 
@@ -1443,11 +1446,12 @@ def test_findings_hide_tool_output(db_home):
     expected = ["loot", "manual", "msf.ms17_010", "nuclei.iis-shortname"]
     assert sorted(n.ntype for n, *_ in notes_list(findings=True)) == expected
     runner = CliRunner()
-    assert sorted(r["type"] for r in __import__("json").loads(runner.invoke(app, ["notes", "-f", "json"]).output)) == expected
-    assert len(__import__("json").loads(runner.invoke(app, ["notes", "-a", "-f", "json"]).output)) == 8
-    assert runner.invoke(app, ["notes", "-t", "smb2", "-f", "ips"]).output == "10.0.0.5\n"  # -t reaches tool output
-    table = runner.invoke(app, ["notes"], env={"COLUMNS": "200"}).output
+    assert sorted(r["type"] for r in __import__("json").loads(runner.invoke(app, ["findings", "-f", "json"]).output)) == expected
+    assert len(__import__("json").loads(runner.invoke(app, ["notes", "-f", "json"]).output)) == 8  # every note
+    assert runner.invoke(app, ["findings", "-t", "smb2", "-f", "ips"]).output == ""
+    table = runner.invoke(app, ["findings"], env={"COLUMNS": "200"}).output
     assert "first line" in table and "second line" not in table  # one line per finding
+    assert "second line" in runner.invoke(app, ["notes"], env={"COLUMNS": "200"}).output
     report = markdown_report()
     assert "iis-shortname" in report and "smb2-security-mode" not in report
 
@@ -1549,7 +1553,7 @@ def test_tui_map(db_home):
     async def scenario() -> None:
         app = NihilDbTUI()
         async with app.run_test(size=(160, 40)) as pilot:
-            await pilot.press("4")
+            await pilot.press("5")
             tree = app.query_one("#map_tree")
             assert app.focused is tree
             domain = tree.root.children[0]

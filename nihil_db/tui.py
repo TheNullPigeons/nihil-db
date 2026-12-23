@@ -32,9 +32,9 @@ from nihil_db.services import (
     workspace_use,
 )
 
-TABS = ("hosts", "services", "notes")  # the table tabs; "map" comes after them
+TABS = ("hosts", "services", "findings", "notes")  # the table tabs; "map" comes after them
 HELP = """\
-1-4 / F1-F4   switch tab          h / l   previous / next tab
+1-5 / F1-F5   switch tab          h / l   previous / next tab
 Map tab       Enter / Space unfolds a domain, subnet or host; y copies, o owns the host under the cursor
 j / k         next / previous row g / G   first / last row
 /             search this tab     Esc     close search
@@ -157,8 +157,9 @@ class NihilDbTUI(App[None]):
         Binding("ctrl+e", "workspace", "Workspace"),
         Binding("1,f1", "tab('hosts')", "Hosts"),
         Binding("2,f2", "tab('services')", "Services"),
-        Binding("3,f3", "tab('notes')", "Findings"),
-        Binding("4,f4", "tab('map')", "Map"),
+        Binding("3,f3", "tab('findings')", "Findings"),
+        Binding("4,f4", "tab('notes')", "Notes"),
+        Binding("5,f5", "tab('map')", "Map"),
         Binding("y", "copy", "Copy"),
         Binding("d", "delete", "Delete"),
         Binding("o", "owned", "Owned"),
@@ -190,7 +191,7 @@ class NihilDbTUI(App[None]):
         yield Input(id="search", placeholder="search this tab, Enter to keep, Esc to clear")
         with TabbedContent(initial="hosts"):
             for tab in TABS:
-                with TabPane("Findings" if tab == "notes" else tab.capitalize(), id=tab):
+                with TabPane(tab.capitalize(), id=tab):
                     yield DbTable(id=f"{tab}_table", cursor_type="row", zebra_stripes=True)
             with TabPane("Map", id="map"):
                 yield Tree("workspace", id="map_tree")
@@ -207,7 +208,8 @@ class NihilDbTUI(App[None]):
             in_scope = scope_checker()
             hosts = hosts_list()
             services = services_list()
-            notes = notes_list(findings=True)  # the rest is context, in each host's details
+            notes = notes_list()
+            findings = notes_list(findings=True)  # vulnerabilities and your own notes, away from tool output
             tags = host_tags()
         except MissingWorkspaceError as exc:
             self._status(str(exc))
@@ -232,15 +234,15 @@ class NihilDbTUI(App[None]):
             "services": (("HOST", "PORT", "PROTO", "NAME", "BANNER"), [
                 ((s, ip), cells(ip, s.port, s.protocol, s.name, s.banner)) for s, ip in services
             ]),
-            "notes": (("HOST", "PORT", "SEVERITY", "TYPE", "DATA"), [
+            **{tab: (("HOST", "PORT", "SEVERITY", "TYPE", "DATA"), [
                 ((n, ip, port), cells(ip, port, n.severity, n.ntype, n.data.splitlines()[0] if n.data else ""))
-                for n, ip, port, _ in notes
-            ]),
+                for n, ip, port, _ in rows
+            ]) for tab, rows in (("findings", findings), ("notes", notes))},
         }
         for tab in TABS:
             self._render(tab)
-        self._fill_map(workspace, hosts, notes, tags, services)
-        self._status(f"{len(hosts)} hosts, {len(services)} services, {len(notes)} findings")
+        self._fill_map(workspace, hosts, findings, tags, services)
+        self._status(f"{len(hosts)} hosts, {len(services)} services, {len(findings)} findings, {len(notes)} notes")
 
     def _fill_map(self, workspace, hosts, findings, tags, services) -> None:
         tree = self.query_one("#map_tree", Tree)
@@ -392,7 +394,7 @@ class NihilDbTUI(App[None]):
         if record is None:
             return
         value = {"hosts": lambda r: r.ip, "map": lambda r: r.ip, "services": lambda r: f"{r[1]}:{r[0].port}",
-                 "notes": lambda r: r[1]}[self._tab](record)
+                 "findings": lambda r: r[1], "notes": lambda r: r[1]}[self._tab](record)
         self.copy_to_clipboard(value)  # OSC 52: works over SSH and inside containers
         self._status(f"Copied {value}")
 
