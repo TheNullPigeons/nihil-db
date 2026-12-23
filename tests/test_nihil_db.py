@@ -898,7 +898,7 @@ def test_import_bloodhound(db_home, monkeypatch):
             zf.writestr(f"20261221_{kind}.json", json.dumps(doc))
 
     # castelblack is not in the workspace: it resolves; ghost does not.
-    monkeypatch.setattr(bh, "_resolve", lambda name: "10.1.10.22" if name.startswith("CASTELBLACK") else None)
+    monkeypatch.setattr(bh, "resolve_name", lambda name: "10.1.10.22" if name.startswith("CASTELBLACK") else None)
     workspace_init("goad")
     hosts_add("10.1.10.11", hostname="winterfell.north.sevenkingdoms.local")
     assert bh.import_bloodhound([str(archive)]) == {"matched": 1, "resolved": 1, "unresolved": 1, "computers": 3}
@@ -1103,3 +1103,48 @@ def test_nxc_rows_drop_utf16_nul_bytes(tmp_path):
         conn.execute("CREATE TABLE hosts (ip TEXT, os TEXT)")
         conn.execute("INSERT INTO hosts VALUES ('10.0.0.8', ?)", ("\x00".join("Windows 2003") + "\x00",))
     assert _rows(db) == [{"ip": "10.0.0.8", "os": "Windows 2003"}]
+
+
+def test_import_certipy(db_home, tmp_path):
+    import json
+
+    import pytest
+
+    from nihil_db.import_certipy import import_certipy
+    from nihil_db.services import hosts_add, hosts_list, notes_list, workspace_init
+
+    template = {"Template Name": "ESC1", "Enabled": True, "Certificate Authorities": ["essos-CA"],
+                "[!] Vulnerabilities": {"ESC1": "Enrollee supplies subject and template allows client authentication."},
+                "[+] User Enrollable Principals": ["ESSOS.LOCAL\\Domain Users"]}
+    data = {
+        "Certificate Authorities": {"0": {
+            "CA Name": "essos-CA", "DNS Name": "braavos.essos.local", "User Specified SAN": "Enabled",
+            "Web Enrollment": {"http": {"enabled": True}, "https": {"enabled": False}},
+            "[!] Vulnerabilities": {"ESC8": "Web Enrollment is enabled over HTTP."}}},
+        "Certificate Templates": {
+            "0": template,
+            "1": {**template, "Template Name": "Disabled", "Enabled": False},  # not offered: skipped
+            "2": {**template, "Template Name": "User", "[!] Vulnerabilities": None},  # nothing to report
+        },
+    }
+    path = tmp_path / "x_Certipy.json"
+    path.write_text(json.dumps(data))
+    workspace_init("goad")
+    hosts_add("10.1.10.14", hostname="braavos")  # short name, as nxc reports it
+    assert import_certipy(str(path), resolve=False) == {"cas": 1, "templates": 1, "unresolved": 0}
+    assert [h.roles for h in hosts_list()] == ["ADCS"]
+    notes = {n.ntype: n.data for n, *_ in notes_list()}
+    assert notes["certipy.ca:essos-CA"] == (
+        "CA essos-CA on braavos.essos.local\nweb enrollment: http\nuser specified SAN: enabled\n"
+        "ESC8: Web Enrollment is enabled over HTTP."
+    )
+    assert notes["certipy.template:ESC1"].endswith("enrollable by: ESSOS.LOCAL\\Domain Users")
+    assert set(notes) == {"certipy.ca:essos-CA", "certipy.template:ESC1"}
+
+    # A forest without AD CS: certipy writes strings instead of objects.
+    path.write_text(json.dumps({"Certificate Authorities": "[!] Could not find any CAs",
+                                "Certificate Templates": "[!] Could not find any certificate templates"}))
+    assert import_certipy(str(path), resolve=False) == {"cas": 0, "templates": 0, "unresolved": 0}
+    path.write_text("{}")
+    with pytest.raises(ValueError):
+        import_certipy(str(path))

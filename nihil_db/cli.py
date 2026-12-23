@@ -18,6 +18,7 @@ from nihil_db import __version__
 from nihil_db.config import load_config
 from nihil_db.exchange import export_workspace, import_workspace
 from nihil_db.import_bloodhound import import_bloodhound
+from nihil_db.import_certipy import import_certipy
 from nihil_db.import_jsonl import import_jsonl
 from nihil_db.import_msf import import_msf
 from nihil_db.import_nessus import import_nessus
@@ -730,6 +731,25 @@ def import_bloodhound_cmd(
             f"{result['unresolved']} computer(s) without an address: no known host by that name and no DNS "
             "answer. They are listed in their DC's bloodhound.domain note (import nmap/nxc first, or add "
             "the DC to /etc/hosts or resolv.conf, to give them a host).",
+            style="yellow", markup=False,
+        )
+    _warn_out_of_scope()
+
+
+@import_app.command("certipy")
+def import_certipy_cmd(
+    file: str = typer.Argument(..., help="certipy find -json output (the *_Certipy.json file)."),
+    resolve: bool = typer.Option(True, "--resolve/--no-resolve", help="Resolve a CA server no known host is named after."),
+) -> None:
+    """Attach each CA and its vulnerable templates (ESC1...) to the CA's host as certipy notes."""
+    try:
+        result = import_certipy(file, resolve=resolve)
+    except (FileNotFoundError, ValueError, OSError, MissingWorkspaceError) as exc:
+        _fail(str(exc))
+    _ok(f"{result['cas']} CA(s), {result['templates']} vulnerable template(s) imported.")
+    if result["unresolved"]:
+        err_console.print(
+            f"{result['unresolved']} CA(s) skipped: no known host by that name and no DNS answer.",
             style="yellow", markup=False,
         )
     _warn_out_of_scope()

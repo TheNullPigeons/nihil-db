@@ -236,7 +236,19 @@ def _domain_note(users: list[dict], domain: str, domain_object: dict | None, add
     return "\n".join([f"domain {domain}"] + lines) if lines else None
 
 
-def _resolve(name: str) -> str | None:
+def known_hosts(session, workspace_id: int) -> dict[str, Host]:
+    """Hosts of the workspace by lower-case FQDN and short name."""
+    known: dict[str, Host] = {}
+    for host in session.scalars(select(Host).where(Host.workspace_id == workspace_id)):
+        for host_name in (host.hostname or "").split(","):
+            host_name = host_name.strip().lower()
+            if host_name:
+                known.setdefault(host_name, host)
+                known.setdefault(host_name.split(".")[0], host)  # short name, as nxc reports it
+    return known
+
+
+def resolve_name(name: str) -> str | None:
     try:
         return socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)[0][4][0]
     except (OSError, UnicodeError):
@@ -267,13 +279,7 @@ def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
     workspace = require_workspace()
     matched = resolved = unresolved = 0
     with get_session(write=True) as session:
-        known: dict[str, Host] = {}
-        for host in session.scalars(select(Host).where(Host.workspace_id == workspace.id)):
-            for host_name in (host.hostname or "").split(","):
-                host_name = host_name.strip().lower()
-                if host_name:
-                    known.setdefault(host_name, host)
-                    known.setdefault(host_name.split(".")[0], host)  # short name, as nxc reports it
+        known = known_hosts(session, workspace.id)
         pending = [
             n for n in (computer_name(c.get("Properties") or {}) for c in computers)
             if n and n.lower() not in known and n.lower().split(".")[0] not in known
@@ -283,7 +289,7 @@ def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
             # A few lookups at once: ~3x faster than serial on big domains, while 32 at once
             # overwhelmed a local stub resolver (7x slower than serial when measured).
             with ThreadPoolExecutor(max_workers=4) as pool:
-                addresses = dict(zip(pending, pool.map(_resolve, pending)))
+                addresses = dict(zip(pending, pool.map(resolve_name, pending)))
         addressless: dict[str, list[str]] = {}
         dcs = []
         for computer in computers:
