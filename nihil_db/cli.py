@@ -727,8 +727,9 @@ def import_bloodhound_cmd(
     )
     if result["unresolved"]:
         err_console.print(
-            f"{result['unresolved']} computer(s) skipped: no known host by that name and no DNS answer "
-            "(import nmap/nxc first, or add the DC to /etc/hosts or resolv.conf).",
+            f"{result['unresolved']} computer(s) without an address: no known host by that name and no DNS "
+            "answer. They are listed in their DC's bloodhound.domain note (import nmap/nxc first, or add "
+            "the DC to /etc/hosts or resolv.conf, to give them a host).",
             style="yellow", markup=False,
         )
     _warn_out_of_scope()

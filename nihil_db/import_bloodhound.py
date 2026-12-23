@@ -190,7 +190,7 @@ def _trust(trust: dict) -> str:
     return f"{trust.get('TargetDomainName', '?')} ({', '.join(d for d in details if d)})"
 
 
-def _domain_note(users: list[dict], domain: str, domain_object: dict | None) -> str | None:
+def _domain_note(users: list[dict], domain: str, domain_object: dict | None, addressless: list[str]) -> str | None:
     accounts = [
         p for p in (u.get("Properties") or {} for u in users)
         if p.get("enabled") is not False and str(p.get("domain", "")).upper() == domain.upper()
@@ -225,6 +225,8 @@ def _domain_note(users: list[dict], domain: str, domain_object: dict | None) -> 
     for p in accounts:
         if PASSWORD_HINT.search(str(p.get("description") or "")):
             lines.append(f"password in description? {p['name']}: {p['description']}")
+    # Often computer accounts someone added (MachineAccountQuota) for RBCD: no DNS record, no host.
+    lines += [f"computer without an address: {line}" for line in addressless]
     return "\n".join([f"domain {domain}"] + lines) if lines else None
 
 
@@ -276,6 +278,8 @@ def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
             # overwhelmed a local stub resolver (7x slower than serial when measured).
             with ThreadPoolExecutor(max_workers=4) as pool:
                 addresses = dict(zip(pending, pool.map(_resolve, pending)))
+        addressless: dict[str, list[str]] = {}
+        dcs = []
         for computer in computers:
             name = computer_name(computer.get("Properties") or {})
             if not name:
@@ -288,6 +292,9 @@ def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
                 ip = addresses.get(name)
                 if ip is None:
                     unresolved += 1
+                    facts = _computer_note(computer, name, names, collected_at).splitlines()[1:]
+                    addressless.setdefault(str((computer.get("Properties") or {}).get("domain", "")).upper(), []).append(
+                        name + (f" ({'; '.join(facts)})" if facts else ""))
                     continue
                 resolved += 1
                 host = upsert_host(session, workspace.id, ip, hostname=name)
@@ -299,9 +306,11 @@ def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
                 host.operating_system = props["operatingsystem"]  # AD's OS beats scanner guesses
             session.flush()
             upsert_note(session, workspace.id, host.id, None, "bloodhound", _computer_note(computer, name, names, collected_at))
-            if _is_dc(computer) and props.get("domain") and (
-                note := _domain_note(users, props["domain"], domains.get(str(props["domain"]).upper()))
-            ):
+            if _is_dc(computer) and props.get("domain"):
+                dcs.append((host, str(props["domain"])))
+        # After the loop: every computer must be seen before the DC's note lists those without an address.
+        for host, domain in dcs:
+            if note := _domain_note(users, domain, domains.get(domain.upper()), addressless.get(domain.upper(), [])):
                 upsert_note(session, workspace.id, host.id, None, "bloodhound.domain", note)
         session.commit()
     return {"matched": matched, "resolved": resolved, "unresolved": unresolved, "computers": len(computers)}

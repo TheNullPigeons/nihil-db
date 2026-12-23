@@ -861,7 +861,9 @@ def test_import_bloodhound(db_home, monkeypatch):
          "LocalAdmins": {"Results": [{"ObjectIdentifier": f"{domain_sid}-1102"}]},
          "AllowedToDelegate": [{"ObjectIdentifier": f"{domain_sid}-1000"}],
          "AllowedToAct": [{"ObjectIdentifier": f"{domain_sid}-1102", "ObjectType": "User"}]},
-        {"ObjectIdentifier": f"{domain_sid}-1002", "Properties": {"name": "GHOST.NORTH.SEVENKINGDOMS.LOCAL"}},
+        {"ObjectIdentifier": f"{domain_sid}-1002", "Properties": {
+            "name": "GHOST.NORTH.SEVENKINGDOMS.LOCAL", "domain": "NORTH.SEVENKINGDOMS.LOCAL",
+            "lastlogontimestamp": 0}},
     ]}
     users = {"meta": {"type": "users"}, "data": [
         {"ObjectIdentifier": f"{domain_sid}-1101", "Properties": {
@@ -927,7 +929,8 @@ def test_import_bloodhound(db_home, monkeypatch):
         "kerberoastable: JON.SNOW@NORTH.SEVENKINGDOMS.LOCAL\n"
         "AS-REP roastable: BRANDON.STARK@NORTH.SEVENKINGDOMS.LOCAL\n"
         "admin accounts whose password never expires: SAMWELL.TARLY@NORTH.SEVENKINGDOMS.LOCAL\n"
-        "password in description? SAMWELL.TARLY@NORTH.SEVENKINGDOMS.LOCAL: Samwell Tarly (Password : Heartsbane)"
+        "password in description? SAMWELL.TARLY@NORTH.SEVENKINGDOMS.LOCAL: Samwell Tarly (Password : Heartsbane)\n"
+        "computer without an address: GHOST.NORTH.SEVENKINGDOMS.LOCAL (never logged on to the domain)"
     )
     with pytest.raises(FileNotFoundError):
         bh.import_bloodhound([str(archive), str(db_home / "nope.json")])
