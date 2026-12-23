@@ -46,6 +46,7 @@ def export_workspace() -> dict:
                     "state": host.state,
                     "note": host.note,
                     "roles": host.roles,
+                    **({"owned": True} if host.owned else {}),
                     "notes": _notes([n for n in host.notes if n.service_id is None]),
                     "services": [
                         {
@@ -124,6 +125,8 @@ def import_workspace(payload: dict) -> dict[str, int]:
                 note=_str_or_none(record, "note"),
                 roles=_str_or_none(record, "roles"),
             )
+            if record.get("owned") is True:  # a teammate's mark adds to ours, never removes it
+                host.owned = True
             session.flush()
             hosts += 1
             notes += _merge_notes(session, workspace.id, host.id, None, record.get("notes"))

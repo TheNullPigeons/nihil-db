@@ -260,7 +260,8 @@ def _contains_any(text: str, *columns):
 
 
 def hosts_list(
-    search: str | None = None, scope: bool | None = None, since=None, role: str | None = None
+    search: str | None = None, scope: bool | None = None, since=None, role: str | None = None,
+    owned: bool | None = None,
 ) -> list[Host]:
     """Hosts of the active workspace in numeric IP order; search matches ip/hostname/os/note."""
     init_db()
@@ -269,6 +270,8 @@ def hosts_list(
         stmt = select(Host).where(Host.workspace_id == workspace.id)
         if since is not None:  # first seen at or after this naive UTC datetime
             stmt = stmt.where(Host.created_at >= since)
+        if owned is not None:
+            stmt = stmt.where(Host.owned.is_(owned))
         if search:
             stmt = stmt.where(
                 _contains_any(search, Host.ip, Host.hostname, Host.operating_system, Host.note)
@@ -279,6 +282,23 @@ def hosts_list(
     if role:
         rows = [h for h in rows if has_role(h, role)]
     return sorted(_scope_filter(rows, lambda h: h.ip, scope), key=lambda h: _ip_key(h.ip))
+
+
+def hosts_set_owned(target: str | int, owned: bool = True) -> Host:
+    """Mark a host (by ID or IP) as owned, or not."""
+    init_db()
+    workspace = require_workspace()
+    target = str(target).strip()
+    match = Host.id == int(target) if target.isdigit() else Host.ip == validate_ip(target)
+    with get_session(write=True) as session:
+        host = session.scalar(select(Host).where(match, Host.workspace_id == workspace.id))
+        if host is None:
+            raise ValueError(f"Host {target} does not exist in the active workspace.")
+        host.owned = owned
+        session.commit()
+        session.refresh(host)
+        session.expunge(host)
+        return host
 
 
 def hosts_remove(target: str | int) -> Host:

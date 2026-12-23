@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -42,6 +42,7 @@ class Host(Base):
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Upper-case, comma-separated like nihil-history's host roles: "DC,ADCS".
     roles: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    owned: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
 
     workspace: Mapped["Workspace"] = relationship(back_populates="hosts")

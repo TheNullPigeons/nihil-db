@@ -33,6 +33,7 @@ from nihil_db.services import (
     hosts_add,
     hosts_list,
     hosts_remove,
+    hosts_set_owned,
     scope_add,
     scope_checker,
     scope_list,
@@ -320,11 +321,12 @@ def hosts_cmd(
     scope: bool = typer.Option(
         None, "--in-scope/--out-of-scope", help="Only hosts inside (or outside) the workspace scope."
     ),
+    owned: bool = typer.Option(None, "--owned/--not-owned", help="Only hosts marked owned (or not)."),
     fmt: OutputFormat = typer.Option(OutputFormat.table, "--format", "-f", help="Output format."),
 ) -> None:
     """List hosts in the active workspace."""
     try:
-        rows = hosts_list(search=search, scope=scope, since=_since(since), role=role)
+        rows = hosts_list(search=search, scope=scope, since=_since(since), role=role, owned=owned)
         if up:
             rows = [host for host in rows if host.state == "up"]
     except (MissingWorkspaceError, ValueError) as exc:
@@ -341,7 +343,9 @@ def hosts_cmd(
     records = [
         {
             "id": host.id, "ip": host.ip, "hostname": host.hostname, "os": host.operating_system,
-            "roles": host.roles, "ports": ",".join(ports.get(host.ip, [])) or None,
+            "roles": host.roles,
+            "owned": host.owned if fmt in (OutputFormat.json, OutputFormat.csv) else ("yes" if host.owned else None),
+            "ports": ",".join(ports.get(host.ip, [])) or None,
             "mac": host.mac, "state": host.state, "note": host.note,
         }
         for host in rows
@@ -370,6 +374,19 @@ def host_add_cmd(
     _ok(f"Host '{host.ip}' saved (#{host.id}).")
 
 
+@host_app.command("owned")
+def host_owned_cmd(
+    target: str = typer.Argument(..., help="Host IP address or ID."),
+    owned: bool = typer.Option(True, "--yes/--no", help="--no takes the mark off."),
+) -> None:
+    """Mark a host as owned (compromised), or take the mark off with --no."""
+    try:
+        host = hosts_set_owned(target, owned)
+    except (MissingWorkspaceError, ValueError) as exc:
+        _fail(str(exc))
+    _ok(f"{host.ip} {'marked owned' if host.owned else 'no longer marked owned'}.")
+
+
 @host_app.command("show")
 def host_show_cmd(ip: str = typer.Argument(..., help="Host IP address.")) -> None:
     """Everything known about one host: details, services, and notes in full."""
@@ -383,7 +400,8 @@ def host_show_cmd(ip: str = typer.Argument(..., help="Host IP address.")) -> Non
     except (MissingWorkspaceError, ValueError) as exc:
         _fail(str(exc))
     out = Text()
-    out.append(f"{host.ip}\n", style="bold cyan")
+    out.append(host.ip, style="bold cyan")
+    out.append("  OWNED\n" if host.owned else "\n", style="bold red")
     for label, value in (
         ("hostname", host.hostname), ("roles", host.roles), ("os", host.operating_system), ("mac", host.mac),
         ("state", host.state), ("note", host.note),

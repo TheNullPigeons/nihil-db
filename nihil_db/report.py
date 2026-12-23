@@ -66,6 +66,8 @@ def markdown_report(scope: bool | None = None) -> str:
     for host in hosts:
         title = f"{host.ip} ({host.hostname})" if host.hostname else host.ip
         lines += ["", f"## {title}", ""]
+        if host.owned:
+            lines.append("- **Owned**")
         for label, value in (("OS", host.operating_system), ("MAC", host.mac), ("State", host.state), ("Note", host.note)):
             if value:
                 lines.append(f"- **{label}**: {_cell(value)}")

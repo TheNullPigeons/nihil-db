@@ -16,6 +16,7 @@ from nihil_db.services import (
     current_workspace_name,
     hosts_list,
     hosts_remove,
+    hosts_set_owned,
     notes_list,
     notes_remove,
     require_workspace,
@@ -33,7 +34,8 @@ j / k         next / previous row g / G   first / last row
 /             search this tab     Esc     close search
 Enter         details             y       copy IP (ip:port on services)
 d             delete row          r       refresh
-Ctrl+E        switch workspace    q       quit
+o             owned on / off      q       quit
+Ctrl+E        switch workspace
 """
 
 
@@ -152,6 +154,7 @@ class NihilDbTUI(App[None]):
         Binding("3,f3", "tab('notes')", "Notes"),
         Binding("y", "copy", "Copy"),
         Binding("d", "delete", "Delete"),
+        Binding("o", "owned", "Owned"),
         Binding("/", "search", "Search"),
         Binding("?", "help", "Help"),
         Binding("escape", "close_search", show=False),
@@ -210,8 +213,9 @@ class NihilDbTUI(App[None]):
             return tuple("-" if v is None or v == "" else str(v) for v in values)
 
         self._data = {
-            "hosts": (("IP", "HOSTNAME", "ROLES", "OS", "PORTS", "SCOPE", "NOTE"), [
-                (h, cells(h.ip, h.hostname, h.roles, h.operating_system, ",".join(ports.get(h.ip, [])), scope_mark(h.ip), h.note))
+            "hosts": (("IP", "HOSTNAME", "ROLES", "OWNED", "OS", "PORTS", "SCOPE", "NOTE"), [
+                (h, cells(h.ip, h.hostname, h.roles, "yes" if h.owned else None, h.operating_system,
+                          ",".join(ports.get(h.ip, [])), scope_mark(h.ip), h.note))
                 for h in hosts
             ]),
             "services": (("HOST", "PORT", "PROTO", "NAME", "BANNER"), [
@@ -338,6 +342,20 @@ class NihilDbTUI(App[None]):
         value = {"hosts": lambda r: r.ip, "services": lambda r: f"{r[1]}:{r[0].port}", "notes": lambda r: r[1]}[self._tab](record)
         self.copy_to_clipboard(value)  # OSC 52: works over SSH and inside containers
         self._status(f"Copied {value}")
+
+    def action_owned(self) -> None:
+        """Toggle the owned mark of the selected host."""
+        record = self._selected()
+        if self._tab != "hosts" or record is None:
+            return
+        try:
+            host = hosts_set_owned(record.id, not record.owned)
+        except ValueError as exc:  # a teammate removed it
+            self.action_refresh()
+            self._status(str(exc))
+            return
+        self.action_refresh()
+        self._status(f"{host.ip} {'marked owned' if host.owned else 'no longer owned'}")
 
     def action_delete(self) -> None:
         record = self._selected()

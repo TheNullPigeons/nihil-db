@@ -1280,3 +1280,43 @@ def test_not_seen_lists_what_a_rescan_missed(db_home, tmp_path):
     assert [s.port for s, _ in services_list(not_seen_since=hour_ago)] == [80]
     assert [port for _, _, port, _ in notes_list(not_seen_since=hour_ago)] == [80]
     assert [s.port for s, _ in services_list()] == [22, 80]  # nothing is deleted
+
+
+def test_owned_hosts(db_home):
+    import asyncio
+
+    from typer.testing import CliRunner
+
+    from nihil_db.cli import app
+    from nihil_db.exchange import export_workspace, import_workspace
+    from nihil_db.report import markdown_report
+    from nihil_db.services import hosts_add, hosts_list, workspace_init
+    from nihil_db.tui import NihilDbTUI
+
+    workspace_init("ws")
+    hosts_add("10.0.0.5")
+    hosts_add("10.0.0.6")
+    runner = CliRunner()
+    assert runner.invoke(app, ["host", "owned", "10.0.0.5"]).exit_code == 0
+    assert runner.invoke(app, ["hosts", "--owned", "-f", "ips"]).output == "10.0.0.5\n"
+    assert runner.invoke(app, ["hosts", "--not-owned", "-f", "ips"]).output == "10.0.0.6\n"
+    assert "- **Owned**" in markdown_report()
+    assert runner.invoke(app, ["host", "owned", "10.0.0.9"]).exit_code != 0
+
+    exported = export_workspace()
+    workspace_init("copy")
+    import_workspace(exported)
+    assert [h.ip for h in hosts_list(owned=True)] == ["10.0.0.5"]
+
+    async def toggle() -> None:  # o on the first row (10.0.0.5) takes the mark off
+        app_ = NihilDbTUI()
+        async with app_.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("o")
+            await pilot.pause()
+
+    asyncio.run(toggle())
+    assert hosts_list(owned=True) == []
+    assert runner.invoke(app, ["host", "owned", "10.0.0.6"]).exit_code == 0
+    assert runner.invoke(app, ["host", "owned", "10.0.0.6", "--no"]).exit_code == 0
+    assert hosts_list(owned=True) == []
