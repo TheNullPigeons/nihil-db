@@ -152,6 +152,22 @@ def workspace_delete(name: str) -> None:
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 
 
+# Note types tools write; anything else was typed by a person.
+TOOL_NOTE_PREFIXES = ("nmap.", "nxc.", "nessus.", "nuclei.", "msf.", "certipy.", "bloodhound", "httpx")
+
+
+def is_finding():
+    """SQL condition: a vulnerability (low and above), a Metasploit vuln, or a note a person wrote.
+
+    The rest (NSE output, fingerprints, AD facts) is context, shown with its host.
+    """
+    return or_(
+        Note.severity.in_(SEVERITIES[SEVERITIES.index("low"):]),
+        Note.ntype.startswith("msf."),
+        ~or_(*(Note.ntype.startswith(prefix) for prefix in TOOL_NOTE_PREFIXES)),
+    )
+
+
 def normalize_severity(value) -> str | None:
     """A known severity in lower case, or None (nuclei's "unknown", empty...)."""
     value = str(value or "").strip().lower()
@@ -602,6 +618,7 @@ def notes_list(
     since=None,
     severity: str | None = None,
     not_seen_since=None,
+    findings: bool = False,
 ) -> list[tuple[Note, str, int | None, str | None]]:
     """(note, host_ip, port, protocol) rows; port/protocol are None for host-level notes.
 
@@ -635,6 +652,8 @@ def notes_list(
             stmt = stmt.where(Note.severity.in_(SEVERITIES[SEVERITIES.index(level):]))
         if not_seen_since is not None:
             stmt = stmt.where(func.coalesce(Note.last_seen, Note.created_at) < not_seen_since)
+        if findings:
+            stmt = stmt.where(is_finding())
         rows = [tuple(row) for row in session.execute(stmt).all()]
         for row in rows:
             session.expunge(row[0])

@@ -479,7 +479,7 @@ def test_tui_browse_search_detail_delete(db_home):
     workspace_init("ws")
     dc = hosts_add("10.0.0.5", hostname="dc01")
     services_add(dc.id, 445, name="microsoft-ds")
-    notes_add("10.0.0.5", "line one\nline two [red]not markup[/red]", port=445, ntype="nmap.smb2-security-mode")
+    notes_add("10.0.0.5", "line one\nline two [red]not markup[/red]", port=445)  # a finding: the tab lists only those
     hosts_add("10.0.0.9", hostname="ws01")
 
     async def scenario() -> None:
@@ -1410,3 +1410,35 @@ def test_host_show_lists_nhi_access(db_home):
     assert "arya" not in out  # another engagement
     assert "nhi credentials" not in CliRunner().invoke(app, ["host", "show", "10.1.10.11"]).output
     assert out.index("Access with nhi credentials") < out.index("10.1.10.12") + 200  # right under the host
+
+
+def test_findings_hide_tool_output(db_home):
+    from typer.testing import CliRunner
+
+    from nihil_db.cli import app
+    from nihil_db.db import get_session
+    from nihil_db.report import markdown_report
+    from nihil_db.services import hosts_add, notes_add, notes_list, require_workspace, upsert_note, workspace_init
+
+    workspace_init("ws")
+    host = hosts_add("10.0.0.5")
+    with get_session(write=True) as session:
+        ws = require_workspace().id
+        for ntype, severity in (("nmap.smb2-security-mode", None), ("nuclei.tech-detect", "info"),
+                                ("nuclei.iis-shortname", "medium"), ("msf.ms17_010", None),
+                                ("certipy.ca:CA", "info"), ("bloodhound", None)):
+            upsert_note(session, ws, host.id, None, ntype, f"{ntype} first line\nsecond line", severity)
+        session.commit()
+    notes_add("10.0.0.5", "default creds on the iDRAC")
+    notes_add("10.0.0.5", "hashes in loot/", ntype="loot")
+
+    expected = ["loot", "manual", "msf.ms17_010", "nuclei.iis-shortname"]
+    assert sorted(n.ntype for n, *_ in notes_list(findings=True)) == expected
+    runner = CliRunner()
+    assert sorted(r["type"] for r in __import__("json").loads(runner.invoke(app, ["notes", "-f", "json"]).output)) == expected
+    assert len(__import__("json").loads(runner.invoke(app, ["notes", "-a", "-f", "json"]).output)) == 8
+    assert runner.invoke(app, ["notes", "-t", "smb2", "-f", "ips"]).output == "10.0.0.5\n"  # -t reaches tool output
+    table = runner.invoke(app, ["notes"], env={"COLUMNS": "200"}).output
+    assert "first line" in table and "second line" not in table  # one line per finding
+    report = markdown_report()
+    assert "iis-shortname" in report and "smb2-security-mode" not in report

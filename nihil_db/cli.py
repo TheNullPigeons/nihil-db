@@ -921,28 +921,35 @@ def notes_cmd(
     not_seen: str = typer.Option(
         None, "--not-seen", help="Only not seen by an import in the last 30m, 2h, 1d... (gone since a rescan)."
     ),
+    show_all: bool = typer.Option(
+        False, "--all", "-a", help="Also tool output (NSE, fingerprints, AD facts), not only findings."
+    ),
     fmt: OutputFormat = typer.Option(OutputFormat.table, "--format", "-f", help="Output format."),
 ) -> None:
-    """List notes (manual notes and tool output: NSE, Nessus, nxc, nuclei...) in the active workspace."""
+    """List findings (vulnerabilities, your notes); -a adds tool output (NSE, nxc, BloodHound...)."""
+    findings = not (show_all or ntype)  # asking for a type means wanting it, finding or not
     try:
         rows = notes_list(search=search, ntype=ntype, ports=port, ip=ip, since=_since(since), severity=severity,
-                          not_seen_since=_since(not_seen))
+                          not_seen_since=_since(not_seen), findings=findings)
     except (MissingWorkspaceError, ValueError) as exc:
         _fail(str(exc))
     if fmt in (OutputFormat.targets, OutputFormat.urls, OutputFormat.etchosts):
         _fail(f"--format {fmt.value} does not apply to notes.")
     if not rows and fmt is OutputFormat.table:
-        err_console.print("[yellow]No note matches in this workspace.[/yellow]")
+        hint = " Tool output too: ndb notes -a." if findings else ""
+        err_console.print(f"[yellow]No {'finding' if findings else 'note'} matches in this workspace.{hint}[/yellow]")
         return
+    full = fmt in (OutputFormat.json, OutputFormat.csv)
     records = [
         {
             "id": note.id, "host": host_ip, "port": port_number, "proto": proto,
-            "type": note.ntype, "severity": note.severity, "data": note.data,
+            "type": note.ntype, "severity": note.severity,
+            "data": note.data if full else (note.data.splitlines() or [""])[0],  # the rest: host show or -f json
             **_last_seen(fmt, note),
         }
         for note, host_ip, port_number, proto in rows
     ]
-    _emit(fmt, records, f"Notes ({require_workspace().name})")
+    _emit(fmt, records, f"{'Findings' if findings else 'Notes'} ({require_workspace().name})")
 
 
 @note_app.command("add")

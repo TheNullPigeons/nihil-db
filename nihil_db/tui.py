@@ -152,7 +152,7 @@ class NihilDbTUI(App[None]):
         Binding("ctrl+e", "workspace", "Workspace"),
         Binding("1,f1", "tab('hosts')", "Hosts"),
         Binding("2,f2", "tab('services')", "Services"),
-        Binding("3,f3", "tab('notes')", "Notes"),
+        Binding("3,f3", "tab('notes')", "Findings"),
         Binding("y", "copy", "Copy"),
         Binding("d", "delete", "Delete"),
         Binding("o", "owned", "Owned"),
@@ -183,7 +183,7 @@ class NihilDbTUI(App[None]):
         yield Input(id="search", placeholder="search this tab, Enter to keep, Esc to clear")
         with TabbedContent(initial="hosts"):
             for tab in TABS:
-                with TabPane(tab.capitalize(), id=tab):
+                with TabPane("Findings" if tab == "notes" else tab.capitalize(), id=tab):
                     yield DbTable(id=f"{tab}_table", cursor_type="row", zebra_stripes=True)
         yield Footer()
 
@@ -198,7 +198,7 @@ class NihilDbTUI(App[None]):
             in_scope = scope_checker()
             hosts = hosts_list()
             services = services_list()
-            notes = notes_list()
+            notes = notes_list(findings=True)  # the rest is context, in each host's details
         except MissingWorkspaceError as exc:
             self._status(str(exc))
             return
@@ -229,7 +229,7 @@ class NihilDbTUI(App[None]):
         }
         for tab in TABS:
             self._render(tab)
-        self._status(f"{len(hosts)} hosts, {len(services)} services, {len(notes)} notes")
+        self._status(f"{len(hosts)} hosts, {len(services)} services, {len(notes)} findings")
 
     def _render(self, tab: str) -> None:
         """Show the loaded rows of tab, filtered by the search when it is the active tab."""

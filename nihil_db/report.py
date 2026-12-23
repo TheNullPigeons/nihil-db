@@ -33,7 +33,7 @@ def markdown_report(scope: bool | None = None) -> str:
     for service, ip in services_list(include_closed=False):
         services.setdefault(ip, []).append(service)
     notes: dict[str, list] = {}
-    for note, ip, port, proto in notes_list():
+    for note, ip, port, proto in notes_list(findings=True):  # NSE output and the like would drown them
         notes.setdefault(ip, []).append((note, port, proto))
 
     lines = [
