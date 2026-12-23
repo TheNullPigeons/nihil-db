@@ -112,21 +112,34 @@ STALE_DAYS = 90
 END_OF_LIFE_OS = re.compile(r"windows (xp|vista|7|8(\.1)?|2000)\b|server 20(00|03|08|12)\b", re.I)
 
 
-def _logon_line(props: dict) -> str | None:
-    """Computers silent for months are often unpatched, forgotten, or gone."""
+def _last_logon(props: dict) -> float | None:
     stamps = [v for v in (props.get("lastlogontimestamp"), props.get("lastlogon")) if isinstance(v, (int, float))]
-    if not stamps:
+    return max(stamps) if stamps else None
+
+
+def _collected_at(data: dict) -> float:
+    """Collectors do not stamp their JSON: the latest logon seen is the closest thing to the collection date."""
+    stamps = [
+        _last_logon(o.get("Properties") or {}) or 0
+        for kind in ("computers", "users") for o in data.get(kind, [])
+    ]
+    return max(stamps, default=0) or time.time()
+
+
+def _logon_line(props: dict, now: float) -> str | None:
+    """Computers silent for months are often unpatched, forgotten, or gone."""
+    last = _last_logon(props)
+    if last is None:
         return None
-    last = max(stamps)
     if last <= 0:
         return "never logged on to the domain"
-    days = int((time.time() - last) // 86400)
+    days = int((now - last) // 86400)
     if days < STALE_DAYS:
         return None
-    return f"stale: last logon {datetime.fromtimestamp(last, timezone.utc):%Y-%m-%d} ({days} days ago)"
+    return f"stale: last logon {datetime.fromtimestamp(last, timezone.utc):%Y-%m-%d} ({days} days before collection)"
 
 
-def _computer_note(computer: dict, name: str, names: dict[str, str]) -> str:
+def _computer_note(computer: dict, name: str, names: dict[str, str], now: float) -> str:
     props = computer.get("Properties") or {}
 
     def label(sids: list[str]) -> str:
@@ -136,7 +149,7 @@ def _computer_note(computer: dict, name: str, names: dict[str, str]) -> str:
     if props.get("operatingsystem"):
         eol = " (end of life)" if END_OF_LIFE_OS.search(str(props["operatingsystem"])) else ""
         lines.append(f"os: {props['operatingsystem']}{eol}")
-    if logon := _logon_line(props):
+    if logon := _logon_line(props, now):
         lines.append(logon)
     if _is_dc(computer):
         lines.append("domain controller")
@@ -227,6 +240,7 @@ def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
     data = _load(paths)
     computers = data.get("computers", [])
     users = data.get("users", [])
+    collected_at = _collected_at(data)
     domains = {str((d.get("Properties") or {}).get("name", "")).upper(): d for d in data.get("domains", [])}
     names = {
         o.get("ObjectIdentifier"): (o.get("Properties") or {}).get("name")
@@ -284,7 +298,7 @@ def import_bloodhound(paths: list[str], resolve: bool = True) -> dict[str, int]:
             if props.get("operatingsystem"):
                 host.operating_system = props["operatingsystem"]  # AD's OS beats scanner guesses
             session.flush()
-            upsert_note(session, workspace.id, host.id, None, "bloodhound", _computer_note(computer, name, names))
+            upsert_note(session, workspace.id, host.id, None, "bloodhound", _computer_note(computer, name, names, collected_at))
             if _is_dc(computer) and props.get("domain") and (
                 note := _domain_note(users, props["domain"], domains.get(str(props["domain"]).upper()))
             ):

@@ -865,7 +865,8 @@ def test_import_bloodhound(db_home, monkeypatch):
     ]}
     users = {"meta": {"type": "users"}, "data": [
         {"ObjectIdentifier": f"{domain_sid}-1101", "Properties": {
-            "name": "EDDARD.STARK@NORTH.SEVENKINGDOMS.LOCAL", "domain": "NORTH.SEVENKINGDOMS.LOCAL", "enabled": True}},
+            "name": "EDDARD.STARK@NORTH.SEVENKINGDOMS.LOCAL", "domain": "NORTH.SEVENKINGDOMS.LOCAL", "enabled": True,
+            "lastlogon": 1719500000}},
         {"ObjectIdentifier": f"{domain_sid}-1102", "Properties": {
             "name": "JON.SNOW@NORTH.SEVENKINGDOMS.LOCAL", "domain": "NORTH.SEVENKINGDOMS.LOCAL", "enabled": True,
             "hasspn": True}},
@@ -916,6 +917,7 @@ def test_import_bloodhound(db_home, monkeypatch):
     assert "RBCD, may act on its behalf: JON.SNOW@NORTH.SEVENKINGDOMS.LOCAL" in castel
     assert "os: Windows Server 2008 R2 Standard (end of life)" in castel
     assert "stale: last logon 2023-11-14" in castel
+    assert "(225 days before collection)" in castel  # measured from eddard's logon, not from today
     assert "end of life" not in dc and "stale" not in dc
     assert notes[("10.1.10.11", "bloodhound.domain")] == (
         "domain NORTH.SEVENKINGDOMS.LOCAL\n"
