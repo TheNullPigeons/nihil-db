@@ -1518,3 +1518,80 @@ def test_host_tags(db_home, tmp_path):
     assert tags()["10.0.0.5"] == ["ldap-channel-binding-off", "priority", "vpn-gw"]
     assert runner.invoke(app, ["host", "rm", "10.0.0.5"]).exit_code == 0  # its tags go with it
     assert "priority" not in {r["tag"] for r in json.loads(runner.invoke(app, ["tags", "-f", "json"]).output)}
+
+
+def test_tui_map(db_home):
+    import asyncio
+
+    from nihil_db.db import get_session
+    from nihil_db.services import (
+        hosts_add, hosts_list, notes_add, require_workspace, services_add, sync_tags, upsert_note, workspace_init,
+    )
+    from nihil_db.tui import NihilDbTUI
+    from nihil_db.tui_map import SPLIT, group_hosts, host_domain
+
+    workspace_init("ws")
+    dc = hosts_add("10.1.10.11", hostname="winterfell.north.corp.local, north.corp.local", roles="DC")
+    services_add(dc.id, 445, name="microsoft-ds")
+    notes_add("10.1.10.11", "zerologon", severity="critical")
+    hosts_add("10.1.10.12", hostname="castelblack.north.corp.local")
+    hosts_add("192.168.1.5")  # no domain: grouped by subnet
+    with get_session(write=True) as session:
+        ws = require_workspace().id
+        sync_tags(session, ws, dc.id, "nxc.smb", ["smb-signing-off"])
+        upsert_note(session, ws, dc.id, None, "bloodhound.domain",
+                    "domain north.corp.local\ntrusts: CORP.LOCAL (ParentChild, Bidirectional)")
+        session.commit()
+
+    assert host_domain(hosts_list()[0]) == "north.corp.local"
+    assert [name for name, _ in group_hosts(hosts_list())] == ["north.corp.local", "192.168.1.0/24"]
+
+    async def scenario() -> None:
+        app = NihilDbTUI()
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.press("4")
+            tree = app.query_one("#map_tree")
+            assert app.focused is tree
+            domain = tree.root.children[0]
+            assert str(domain.label).startswith("north.corp.local  2 hosts · 1 critical")
+            assert str(domain.children[0].label).startswith("trust  CORP.LOCAL")  # unfolded: two groups only
+            winterfell = domain.children[1]
+            assert "[DC]" in str(winterfell.label) and "smb-signing-off" in str(winterfell.label)
+            assert not winterfell.children  # services and findings load when the host unfolds
+            tree.move_cursor(winterfell)
+            await pilot.press("enter")
+            await pilot.pause()
+            sections = [str(child.label) for child in winterfell.children]
+            assert sections == ["Findings (1)", "Services (1)"]
+            await pilot.press("j", "y")  # a detail line copies its host
+            assert app.clipboard == "10.1.10.11"
+            await pilot.press("o")  # owned, and the tree comes back unfolded where it was
+            await pilot.pause()
+            winterfell = tree.root.children[0].children[1]
+            assert "OWNED" in str(winterfell.label) and winterfell.is_expanded
+            await pilot.press("d")  # never deletes from the map
+            assert len(hosts_list()) == 3
+            await pilot.press("slash")
+            assert not app.query_one("#search").display
+
+    asyncio.run(scenario())
+
+    # A domain past SPLIT hosts unfolds into subnets first, so no level lists thousands of rows.
+    hosts = [type("H", (), {"ip": f"10.0.{i // 100}.{i % 100 + 1}", "hostname": f"h{i}.big.corp", "owned": False,
+                            "id": i, "roles": None})() for i in range(SPLIT + 1)]
+    from nihil_db.tui_map import MapBuilder
+
+    class Node:
+        def __init__(self, data=None):
+            self.data, self.children = data, []
+
+        def add(self, label, data=None, expand=False):
+            self.children.append(Node(data))
+            return self.children[-1]
+
+        add_leaf = add
+
+    node = Node({"key": "big.corp", "hosts": hosts, "domain": "big.corp"})
+    MapBuilder(hosts, [], {}, [], {}).expand(node)
+    assert [c.data["key"] for c in node.children] == ["big.corp/10.0.0.0/24", "big.corp/10.0.1.0/24"]
+    assert [len(c.data["hosts"]) for c in node.children] == [SPLIT, 1]

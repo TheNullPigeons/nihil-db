@@ -9,9 +9,12 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal, VerticalScroll
 from textual.screen import ModalScreen
 from textual.strip import Strip
-from textual.widgets import Button, DataTable, Footer, Header, Input, Label, OptionList, Static, TabbedContent, TabPane
+from textual.widgets import (
+    Button, DataTable, Footer, Header, Input, Label, OptionList, Static, TabbedContent, TabPane, Tree,
+)
 
 from nihil_db.nhi import host_access
+from nihil_db.tui_map import MapBuilder, domain_trusts, expanded_keys
 from nihil_db.services import (
     MissingWorkspaceError,
     current_workspace_name,
@@ -29,9 +32,10 @@ from nihil_db.services import (
     workspace_use,
 )
 
-TABS = ("hosts", "services", "notes")
+TABS = ("hosts", "services", "notes")  # the table tabs; "map" comes after them
 HELP = """\
-1-3 / F1-F3   switch tab          h / l   previous / next tab
+1-4 / F1-F4   switch tab          h / l   previous / next tab
+Map tab       Enter / Space unfolds a domain, subnet or host; y copies, o owns the host under the cursor
 j / k         next / previous row g / G   first / last row
 /             search this tab     Esc     close search
 Enter         details             y       copy IP (ip:port on services)
@@ -154,6 +158,7 @@ class NihilDbTUI(App[None]):
         Binding("1,f1", "tab('hosts')", "Hosts"),
         Binding("2,f2", "tab('services')", "Services"),
         Binding("3,f3", "tab('notes')", "Findings"),
+        Binding("4,f4", "tab('map')", "Map"),
         Binding("y", "copy", "Copy"),
         Binding("d", "delete", "Delete"),
         Binding("o", "owned", "Owned"),
@@ -171,7 +176,7 @@ class NihilDbTUI(App[None]):
     Screen:inline { height: 90vh; }
     #status { height: 1; color: $text-muted; margin-left: 1; }
     #search { display: none; }
-    TabbedContent, TabPane, DataTable { height: 1fr; }
+    TabbedContent, TabPane, DataTable, Tree { height: 1fr; }
     """
 
     def compose(self) -> ComposeResult:
@@ -179,6 +184,7 @@ class NihilDbTUI(App[None]):
         self._search_tab = "hosts"  # the tab the search filters
         self._rows: dict[str, list] = {tab: [] for tab in TABS}  # records shown, aligned with table rows
         self._data: dict[str, tuple] = {tab: ((), []) for tab in TABS}  # loaded (columns, rows) per tab
+        self._map = MapBuilder([], [], {}, [], {})
         yield Header()
         yield Static(id="status")
         yield Input(id="search", placeholder="search this tab, Enter to keep, Esc to clear")
@@ -186,6 +192,8 @@ class NihilDbTUI(App[None]):
             for tab in TABS:
                 with TabPane("Findings" if tab == "notes" else tab.capitalize(), id=tab):
                     yield DbTable(id=f"{tab}_table", cursor_type="row", zebra_stripes=True)
+            with TabPane("Map", id="map"):
+                yield Tree("workspace", id="map_tree")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -231,7 +239,30 @@ class NihilDbTUI(App[None]):
         }
         for tab in TABS:
             self._render(tab)
+        self._fill_map(workspace, hosts, notes, tags, services)
         self._status(f"{len(hosts)} hosts, {len(services)} services, {len(notes)} findings")
+
+    def _fill_map(self, workspace, hosts, findings, tags, services) -> None:
+        tree = self.query_one("#map_tree", Tree)
+        try:
+            trusts = domain_trusts(n for n, *_ in notes_list(ntype="bloodhound.domain"))
+        except MissingWorkspaceError:
+            trusts = {}
+        self._map = MapBuilder(hosts, findings, tags, services, trusts)
+        self._map.fill(tree, workspace, expanded_keys(tree))
+
+    @on(Tree.NodeExpanded, "#map_tree")
+    def _map_expand(self, event: Tree.NodeExpanded) -> None:
+        self._map.expand(event.node)
+
+    def _map_host(self):
+        """The host under the map's cursor, or the host a detail line belongs to."""
+        node = self.query_one("#map_tree", Tree).cursor_node
+        while node is not None:
+            if isinstance(node.data, dict) and "host" in node.data:
+                return node.data["host"]
+            node = node.parent
+        return None
 
     def _render(self, tab: str) -> None:
         """Show the loaded rows of tab, filtered by the search when it is the active tab."""
@@ -254,10 +285,13 @@ class NihilDbTUI(App[None]):
     def _tab(self) -> str:
         return self.query_one(TabbedContent).active or "hosts"
 
-    def _table(self) -> DataTable:
-        return self.query_one(f"#{self._tab}_table", DataTable)
+    def _table(self):
+        """The active tab's table, or the map's tree (it moves and scrolls like one)."""
+        return self.query_one("#map_tree", Tree) if self._tab == "map" else self.query_one(f"#{self._tab}_table", DataTable)
 
     def _selected(self):
+        if self._tab == "map":
+            return self._map_host()
         rows = self._rows[self._tab]
         row = self._table().cursor_row
         return rows[row] if 0 <= row < len(rows) else None
@@ -271,7 +305,8 @@ class NihilDbTUI(App[None]):
         self.query_one(TabbedContent).active = tab
 
     def action_cycle(self, step: int) -> None:
-        self.action_tab(TABS[(TABS.index(self._tab) + step) % len(TABS)])
+        tabs = (*TABS, "map")
+        self.action_tab(tabs[(tabs.index(self._tab) + step) % len(tabs)])
 
     @on(TabbedContent.TabActivated)
     def _tab_changed(self) -> None:
@@ -281,13 +316,22 @@ class NihilDbTUI(App[None]):
 
     def action_move(self, step: int) -> None:
         table = self._table()
-        table.move_cursor(row=table.cursor_row + step)
+        if isinstance(table, Tree):
+            table.cursor_line += step
+        else:
+            table.move_cursor(row=table.cursor_row + step)
 
     def action_edge(self, bottom: bool) -> None:
         table = self._table()
-        table.move_cursor(row=table.row_count - 1 if bottom else 0)
+        if isinstance(table, Tree):
+            table.cursor_line = table.last_line if bottom else 0
+        else:
+            table.move_cursor(row=table.row_count - 1 if bottom else 0)
 
     def action_search(self) -> None:
+        if self._tab == "map":
+            self._status("The map has no search: / works on the other tabs.")
+            return
         self._search_tab = self._tab
         search = self.query_one("#search", Input)
         search.display = True
@@ -347,14 +391,15 @@ class NihilDbTUI(App[None]):
         record = self._selected()
         if record is None:
             return
-        value = {"hosts": lambda r: r.ip, "services": lambda r: f"{r[1]}:{r[0].port}", "notes": lambda r: r[1]}[self._tab](record)
+        value = {"hosts": lambda r: r.ip, "map": lambda r: r.ip, "services": lambda r: f"{r[1]}:{r[0].port}",
+                 "notes": lambda r: r[1]}[self._tab](record)
         self.copy_to_clipboard(value)  # OSC 52: works over SSH and inside containers
         self._status(f"Copied {value}")
 
     def action_owned(self) -> None:
         """Toggle the owned mark of the selected host."""
         record = self._selected()
-        if self._tab != "hosts" or record is None:
+        if self._tab not in ("hosts", "map") or record is None:
             return
         try:
             host = hosts_set_owned(record.id, not record.owned)
@@ -367,7 +412,7 @@ class NihilDbTUI(App[None]):
 
     def action_delete(self) -> None:
         record = self._selected()
-        if record is None:
+        if record is None or self._tab == "map":  # a host deletes from the Hosts tab, where its row is plain to see
             return
         if self._tab == "hosts":
             label, delete = f"host {record.ip} with its services and notes", lambda: hosts_remove(record.id)
