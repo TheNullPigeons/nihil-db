@@ -78,12 +78,15 @@ def import_certipy(path: str, resolve: bool = True) -> dict[str, int]:
             host.roles = merge_roles(host.roles, "ADCS")
             session.flush()
             name = ca.get("CA Name", "?")
-            upsert_note(session, workspace.id, host.id, None, f"certipy.ca:{name}", _ca_note(ca))
+            vulnerable = isinstance(ca.get("[!] Vulnerabilities"), dict) and ca["[!] Vulnerabilities"]
+            upsert_note(session, workspace.id, host.id, None, f"certipy.ca:{name}", _ca_note(ca),
+                        "high" if vulnerable else "info")
             counts["cas"] += 1
             for template in templates:
                 if name in (template.get("Certificate Authorities") or []):
                     upsert_note(session, workspace.id, host.id, None,
-                                f"certipy.template:{template.get('Template Name', '?')}", _template_note(template))
+                                f"certipy.template:{template.get('Template Name', '?')}", _template_note(template),
+                                "high")  # only templates certipy calls vulnerable for this account get here
                     counts["templates"] += 1
         session.commit()
     return counts

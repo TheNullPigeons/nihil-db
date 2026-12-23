@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from nihil_db.db import get_session
 from nihil_db.models import Host, Note, ScopeEntry, Service
-from nihil_db.services import require_workspace, upsert_host, upsert_service
+from nihil_db.services import normalize_severity, require_workspace, upsert_host, upsert_service
 from nihil_db.validators import validate_network
 
 FORMAT = "nihil-db"
@@ -15,7 +15,10 @@ VERSION = 1
 
 
 def _notes(notes: list[Note]) -> list[dict]:
-    return [{"type": note.ntype, "data": note.data} for note in sorted(notes, key=lambda n: n.id)]
+    return [
+        {"type": note.ntype, "data": note.data, **({"severity": note.severity} if note.severity else {})}
+        for note in sorted(notes, key=lambda n: n.id)
+    ]
 
 
 def export_workspace() -> dict:
@@ -84,7 +87,10 @@ def _merge_notes(session: Session, workspace_id: int, host_id: int, service_id: 
             )
         )
         if exists is None:
-            session.add(Note(workspace_id=workspace_id, host_id=host_id, service_id=service_id, ntype=ntype, data=data))
+            session.add(Note(
+                workspace_id=workspace_id, host_id=host_id, service_id=service_id, ntype=ntype, data=data,
+                severity=normalize_severity(record.get("severity")),
+            ))
             session.flush()
             added += 1
     return added

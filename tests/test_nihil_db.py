@@ -1141,6 +1141,7 @@ def test_import_certipy(db_home, tmp_path):
     )
     assert notes["certipy.template:ESC1"].endswith("enrollable by: ESSOS.LOCAL\\Domain Users")
     assert set(notes) == {"certipy.ca:essos-CA", "certipy.template:ESC1"}
+    assert {n.severity for n, *_ in notes_list()} == {"high"}
 
     # A forest without AD CS: certipy writes strings instead of objects.
     path.write_text(json.dumps({"Certificate Authorities": "[!] Could not find any CAs",
@@ -1202,3 +1203,48 @@ def test_bloodhound_flags_access_for_nhi_credentials(db_home):
     assert f"nhi credential JON.SNOW@{d}: RDP users; WinRM users via {d}-S-1-5-11; RBCD" in note
     assert f"nhi credential BRANDON.STARK@{d}: local admins via DOMAIN ADMINS@{d}; WinRM users via {d}-S-1-5-11" in note
     assert not any("ARYA" in line for line in note)
+
+
+def test_note_severity(db_home, tmp_path):
+    import json
+
+    import pytest
+
+    from nihil_db.exchange import export_workspace, import_workspace
+    from nihil_db.import_jsonl import import_jsonl
+    from nihil_db.report import markdown_report
+    from nihil_db.services import notes_add, notes_list, workspace_init
+
+    lines = [
+        {"template-id": tid, "ip": "10.0.0.5", "port": "80", "matched-at": "http://10.0.0.5",
+         "info": {"name": tid, "severity": sev}}
+        for tid, sev in (("cve-x", "critical"), ("weak-tls", "medium"), ("tech", "info"), ("odd", "unknown"))
+    ]
+    path = tmp_path / "nuclei.jsonl"
+    path.write_text("\n".join(json.dumps(line) for line in lines))
+    workspace_init("ws")
+    import_jsonl(str(path), "nuclei")
+    notes_add("10.0.0.5", "default creds admin/admin", severity="High")
+
+    def types(**kwargs):
+        return sorted(n.ntype for n, *_ in notes_list(**kwargs))
+
+    assert {n.ntype: n.severity for n, *_ in notes_list()} == {
+        "nuclei.cve-x": "critical", "nuclei.weak-tls": "medium", "nuclei.tech": "info", "nuclei.odd": None,
+        "manual": "high"}
+    assert types(severity="high") == ["manual", "nuclei.cve-x"]
+    assert types(severity="medium") == ["manual", "nuclei.cve-x", "nuclei.weak-tls"]
+    with pytest.raises(ValueError):
+        notes_list(severity="urgent")
+    with pytest.raises(ValueError):
+        notes_add("10.0.0.5", "x", severity="urgent")
+
+    report = markdown_report()
+    findings = report.split("## Findings")[1].split("## Hosts")[0]
+    assert findings.index("critical") < findings.index("| high") < findings.index("medium")
+    assert "tech" not in findings  # info stays out of the summary
+
+    exported = export_workspace()
+    workspace_init("copy")
+    import_workspace(exported)
+    assert types(severity="critical") == ["nuclei.cve-x"]

@@ -79,6 +79,7 @@ class Note(Base):
     service_id: Mapped[int | None] = mapped_column(ForeignKey("services.id"), nullable=True, index=True)
     ntype: Mapped[str] = mapped_column(String(128), nullable=False)  # e.g. "nmap.http-title", "manual"
     data: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str | None] = mapped_column(String(16), nullable=True)  # one of services.SEVERITIES
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
 
     workspace: Mapped["Workspace"] = relationship(back_populates="notes")

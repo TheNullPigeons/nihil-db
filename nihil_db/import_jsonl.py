@@ -139,6 +139,7 @@ def import_jsonl(path: str, tool: str) -> dict[str, int]:
                 # One line per matcher (tech-detect:iis, missing-headers:csp): each is its own finding.
                 matcher = record.get("matcher-name")
                 ntype = f"nuclei.{template}:{matcher}" if matcher else f"nuclei.{template}"
-                notes.add(upsert_note(session, workspace.id, host.id, service, ntype, _nuclei_note(record)))
+                severity = (record.get("info") or {}).get("severity")
+                notes.add(upsert_note(session, workspace.id, host.id, service, ntype, _nuclei_note(record), severity))
         session.commit()
     return {"hosts": len(host_ids), "services": len(services), "notes": len(notes), "skipped": skipped}

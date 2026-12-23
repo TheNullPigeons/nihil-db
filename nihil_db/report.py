@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from nihil_db.services import hosts_list, notes_list, require_workspace, scope_list, services_list
+from nihil_db.services import SEVERITIES, hosts_list, notes_list, require_workspace, scope_list, services_list
 
 
 def _cell(value) -> str:
@@ -46,6 +46,18 @@ def markdown_report(scope: bool | None = None) -> str:
     if entries:
         lines += ["", "## Scope", ""]
         lines += [f"- {'excluded: ' if e.exclude else ''}`{e.network}`" for e in entries]
+    shown = {h.ip for h in hosts}
+    findings = sorted(
+        ((note, ip, port) for ip, rows in notes.items() if ip in shown for note, port, _ in rows
+         if note.severity in SEVERITIES[SEVERITIES.index("medium"):]),
+        key=lambda f: (-SEVERITIES.index(f[0].severity), f[1], f[2] or 0),
+    )
+    if findings:
+        lines += ["", "## Findings", "", "| Severity | Host | Finding |", "|---|---|---|"]
+        lines += [
+            f"| {note.severity} | {ip}{f':{port}' if port else ''} | {_cell(note.ntype)}: {_cell(note.data.splitlines()[0])} |"
+            for note, ip, port in findings
+        ]
     lines += ["", "## Hosts", "", "| IP | Hostname | OS | Open ports |", "|---|---|---|---|"]
     for host in hosts:
         ports = ", ".join(f"{s.port}/{s.protocol}" for s in services.get(host.ip, []))
@@ -64,5 +76,6 @@ def markdown_report(scope: bool | None = None) -> str:
             ]
         for note, port, proto in notes.get(host.ip, []):
             where = f" on {port}/{proto}" if port else ""
-            lines += ["", f"**{_cell(note.ntype)}**{where}", "", _fence(note.data)]
+            level = f" ({note.severity})" if note.severity else ""
+            lines += ["", f"**{_cell(note.ntype)}**{where}{level}", "", _fence(note.data)]
     return "\n".join(lines) + "\n"

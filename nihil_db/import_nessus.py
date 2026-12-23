@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from nihil_db.db import get_session
-from nihil_db.services import require_workspace, upsert_host, upsert_note, upsert_service
+from nihil_db.services import SEVERITIES, require_workspace, upsert_host, upsert_note, upsert_service
 from nihil_db.validators import ALLOWED_PROTOCOLS
 
 SEVERITIES = ("Info", "Low", "Medium", "High", "Critical")
@@ -78,7 +78,8 @@ def import_nessus(path: str) -> dict[str, int]:
                     if 1 <= severity <= 4:
                         plugin = item.attrib.get("pluginID", "unknown")
                         upsert_note(
-                            session, workspace.id, host.id, service, f"nessus.{plugin}", _finding(item, severity)
+                            session, workspace.id, host.id, service, f"nessus.{plugin}", _finding(item, severity),
+                            severity=SEVERITIES[severity],  # Nessus: 0 info .. 4 critical
                         )
                         findings += 1
                 elem.clear()

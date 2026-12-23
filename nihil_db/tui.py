@@ -217,8 +217,8 @@ class NihilDbTUI(App[None]):
             "services": (("HOST", "PORT", "PROTO", "NAME", "BANNER"), [
                 ((s, ip), cells(ip, s.port, s.protocol, s.name, s.banner)) for s, ip in services
             ]),
-            "notes": (("HOST", "PORT", "TYPE", "DATA"), [
-                ((n, ip, port), cells(ip, port, n.ntype, n.data.splitlines()[0] if n.data else ""))
+            "notes": (("HOST", "PORT", "SEVERITY", "TYPE", "DATA"), [
+                ((n, ip, port), cells(ip, port, n.severity, n.ntype, n.data.splitlines()[0] if n.data else ""))
                 for n, ip, port, _ in notes
             ]),
         }

@@ -866,11 +866,12 @@ def notes_cmd(
     port: str = typer.Option(None, "--port", "-p", help="Ports to keep, e.g. 80,443."),
     ip: str = typer.Option(None, "--host", "-H", help="Only this host."),
     since: str = typer.Option(None, "--since", help="Only first seen in the last 30m, 2h, 1d..."),
+    severity: str = typer.Option(None, "--severity", help="This level and above: info, low, medium, high, critical."),
     fmt: OutputFormat = typer.Option(OutputFormat.table, "--format", "-f", help="Output format."),
 ) -> None:
     """List notes (manual notes and tool output: NSE, Nessus, nxc, nuclei...) in the active workspace."""
     try:
-        rows = notes_list(search=search, ntype=ntype, ports=port, ip=ip, since=_since(since))
+        rows = notes_list(search=search, ntype=ntype, ports=port, ip=ip, since=_since(since), severity=severity)
     except (MissingWorkspaceError, ValueError) as exc:
         _fail(str(exc))
     if fmt in (OutputFormat.targets, OutputFormat.urls, OutputFormat.etchosts):
@@ -881,7 +882,7 @@ def notes_cmd(
     records = [
         {
             "id": note.id, "host": host_ip, "port": port_number, "proto": proto,
-            "type": note.ntype, "data": note.data,
+            "type": note.ntype, "severity": note.severity, "data": note.data,
         }
         for note, host_ip, port_number, proto in rows
     ]
@@ -895,10 +896,11 @@ def note_add_cmd(
     port: int = typer.Option(None, "--port", "-p", help="Attach to this service instead of the host."),
     protocol: str = typer.Option("tcp", "--proto", help="tcp, udp or sctp."),
     ntype: str = typer.Option("manual", "--type", "-t", help="Note type."),
+    severity: str = typer.Option(None, "--severity", help="info, low, medium, high or critical."),
 ) -> None:
     """Add a note to a host or service."""
     try:
-        note = notes_add(ip, text, port=port, protocol=protocol, ntype=ntype)
+        note = notes_add(ip, text, port=port, protocol=protocol, ntype=ntype, severity=severity)
     except (MissingWorkspaceError, ValueError) as exc:
         _fail(str(exc))
     _ok(f"Note #{note.id} saved.")

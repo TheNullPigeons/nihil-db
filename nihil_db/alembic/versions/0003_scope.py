@@ -18,6 +18,9 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # Skip what exists, so a database built by create_all still reaches the later migrations.
+    if sa.inspect(op.get_bind()).has_table("scope"):
+        return
     op.create_table(
         "scope",
         sa.Column("id", sa.Integer(), primary_key=True),

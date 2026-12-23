@@ -149,6 +149,15 @@ def workspace_delete(name: str) -> None:
 # Hosts
 # ---------------------------------------------------------------------------
 
+SEVERITIES = ("info", "low", "medium", "high", "critical")
+
+
+def normalize_severity(value) -> str | None:
+    """A known severity in lower case, or None (nuclei's "unknown", empty...)."""
+    value = str(value or "").strip().lower()
+    return value if value in SEVERITIES else None
+
+
 def merge_names(existing: str | None, new: str | None) -> str | None:
     """Union of comma-separated host names: a host keeps every name it was given.
 
@@ -498,6 +507,7 @@ def upsert_note(
     service: Service | None,
     ntype: str,
     data: str,
+    severity: str | None = None,
 ) -> Note:
     """Replace the note of this type on this host/service, or add it. Caller commits.
 
@@ -518,11 +528,17 @@ def upsert_note(
         session.add(note)
     else:
         note.data = data
+    note.severity = normalize_severity(severity)
     return note
 
 
-def notes_add(ip: str, data: str, port: int | None = None, protocol: str = "tcp", ntype: str = "manual") -> Note:
+def notes_add(
+    ip: str, data: str, port: int | None = None, protocol: str = "tcp", ntype: str = "manual",
+    severity: str | None = None,
+) -> Note:
     """Attach a note to a host, or to one of its services when port is given."""
+    if severity is not None and normalize_severity(severity) is None:
+        raise ValueError(f"Unknown severity {severity!r}: use one of {', '.join(SEVERITIES)}.")
     init_db()
     workspace = require_workspace()
     ip = validate_ip(ip)
@@ -542,7 +558,10 @@ def notes_add(ip: str, data: str, port: int | None = None, protocol: str = "tcp"
             )
             if service_id is None:
                 raise ValueError(f"No service {ip}:{port}/{protocol} in the active workspace.")
-        note = Note(workspace_id=workspace.id, host_id=host.id, service_id=service_id, ntype=ntype, data=data)
+        note = Note(
+            workspace_id=workspace.id, host_id=host.id, service_id=service_id, ntype=ntype, data=data,
+            severity=normalize_severity(severity),
+        )
         session.add(note)
         session.commit()
         session.refresh(note)
@@ -556,11 +575,17 @@ def notes_list(
     ports: str | None = None,
     ip: str | None = None,
     since=None,
+    severity: str | None = None,
 ) -> list[tuple[Note, str, int | None, str | None]]:
     """(note, host_ip, port, protocol) rows; port/protocol are None for host-level notes.
 
     ntype matches as a substring (e.g. "smb" finds nmap.smb2-security-mode).
+    severity keeps that level and above (high: high and critical).
     """
+    if severity is not None:
+        level = normalize_severity(severity)
+        if level is None:
+            raise ValueError(f"Unknown severity {severity!r}: use one of {', '.join(SEVERITIES)}.")
     init_db()
     workspace = require_workspace()
     with get_session() as session:
@@ -580,6 +605,8 @@ def notes_list(
             stmt = stmt.where(Host.ip == validate_ip(ip))
         if since is not None:
             stmt = stmt.where(Note.created_at >= since)
+        if severity is not None:
+            stmt = stmt.where(Note.severity.in_(SEVERITIES[SEVERITIES.index(level):]))
         rows = [tuple(row) for row in session.execute(stmt).all()]
         for row in rows:
             session.expunge(row[0])

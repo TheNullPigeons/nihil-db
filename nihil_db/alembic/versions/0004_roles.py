@@ -18,6 +18,8 @@ depends_on = None
 
 
 def upgrade() -> None:
+    if "roles" in {c["name"] for c in sa.inspect(op.get_bind()).get_columns("hosts")}:
+        return  # see 0003
     op.add_column("hosts", sa.Column("roles", sa.String(length=255), nullable=True))
 
 
