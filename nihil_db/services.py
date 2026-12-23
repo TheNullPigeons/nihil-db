@@ -329,6 +329,11 @@ def sync_tags(session: Session, workspace_id: int, host_id: int, source: str, pr
         session.add(HostTag(workspace_id=workspace_id, host_id=host_id, tag=tag, source=source))
 
 
+def _natural(tag: str) -> list:
+    """esc2 before esc11."""
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", tag)]
+
+
 def host_tags() -> dict[int, list[str]]:
     """Host ID -> its tags, sorted, every source together, for the active workspace."""
     init_db()
@@ -339,7 +344,7 @@ def host_tags() -> dict[int, list[str]]:
             select(HostTag.host_id, HostTag.tag).where(HostTag.workspace_id == workspace.id)
         ):
             tags.setdefault(host_id, set()).add(tag)
-    return {host_id: sorted(values) for host_id, values in tags.items()}
+    return {host_id: sorted(values, key=_natural) for host_id, values in tags.items()}
 
 
 def tags_count() -> list[tuple[str, int]]:
@@ -352,7 +357,7 @@ def tags_count() -> list[tuple[str, int]]:
             .where(HostTag.workspace_id == workspace.id)
             .group_by(HostTag.tag)
         ).all()
-    return sorted(((tag, count) for tag, count in rows), key=lambda r: (-r[1], r[0]))
+    return sorted(((tag, count) for tag, count in rows), key=lambda r: (-r[1], _natural(r[0])))
 
 
 def hosts_tag(target: str | int, tags: str, remove: bool = False) -> Host:
