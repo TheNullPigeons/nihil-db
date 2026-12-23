@@ -84,6 +84,14 @@ class OutputFormat(str, Enum):
     json = "json"
 
 
+def _last_seen(fmt: OutputFormat, item) -> dict:
+    """last_seen for machine-readable output only: the tables are wide enough already."""
+    if fmt not in (OutputFormat.json, OutputFormat.csv):
+        return {}
+    seen = item.last_seen or item.created_at
+    return {"last_seen": seen.isoformat() if seen else None}
+
+
 def _emit(fmt: OutputFormat, records: list[dict], title: str) -> None:
     """Print records as a table, or in a plain format meant for piping into other tools."""
     if fmt is OutputFormat.json:
@@ -421,6 +429,9 @@ def services_cmd(
     search: str = typer.Option(None, "--search", "-S", help="Match service name or banner."),
     include_closed: bool = typer.Option(False, "--all", "-a", help="Also list closed / filtered services."),
     since: str = typer.Option(None, "--since", help="Only first seen in the last 30m, 2h, 1d..."),
+    not_seen: str = typer.Option(
+        None, "--not-seen", help="Only not seen by an import in the last 30m, 2h, 1d... (gone since a rescan)."
+    ),
     scope: bool = typer.Option(
         None, "--in-scope/--out-of-scope", help="Only hosts inside (or outside) the workspace scope."
     ),
@@ -429,7 +440,8 @@ def services_cmd(
     """List open services in the active workspace."""
     try:
         rows = services_list(
-            ports=port, protocol=protocol, search=search, scope=scope, include_closed=include_closed, since=_since(since)
+            ports=port, protocol=protocol, search=search, scope=scope, include_closed=include_closed,
+            since=_since(since), not_seen_since=_since(not_seen),
         )
     except (MissingWorkspaceError, ValueError) as exc:
         _fail(str(exc))
@@ -442,6 +454,7 @@ def services_cmd(
         {
             "host": host_ip, "port": service.port, "proto": service.protocol,
             "name": service.name, "state": service.state, "banner": service.banner,
+            **_last_seen(fmt, service),
         }
         for service, host_ip in rows
     ]
@@ -867,11 +880,15 @@ def notes_cmd(
     ip: str = typer.Option(None, "--host", "-H", help="Only this host."),
     since: str = typer.Option(None, "--since", help="Only first seen in the last 30m, 2h, 1d..."),
     severity: str = typer.Option(None, "--severity", help="This level and above: info, low, medium, high, critical."),
+    not_seen: str = typer.Option(
+        None, "--not-seen", help="Only not seen by an import in the last 30m, 2h, 1d... (gone since a rescan)."
+    ),
     fmt: OutputFormat = typer.Option(OutputFormat.table, "--format", "-f", help="Output format."),
 ) -> None:
     """List notes (manual notes and tool output: NSE, Nessus, nxc, nuclei...) in the active workspace."""
     try:
-        rows = notes_list(search=search, ntype=ntype, ports=port, ip=ip, since=_since(since), severity=severity)
+        rows = notes_list(search=search, ntype=ntype, ports=port, ip=ip, since=_since(since), severity=severity,
+                          not_seen_since=_since(not_seen))
     except (MissingWorkspaceError, ValueError) as exc:
         _fail(str(exc))
     if fmt in (OutputFormat.targets, OutputFormat.urls, OutputFormat.etchosts):
@@ -883,6 +900,7 @@ def notes_cmd(
         {
             "id": note.id, "host": host_ip, "port": port_number, "proto": proto,
             "type": note.ntype, "severity": note.severity, "data": note.data,
+            **_last_seen(fmt, note),
         }
         for note, host_ip, port_number, proto in rows
     ]

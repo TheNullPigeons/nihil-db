@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from nihil_db.config import load_config, save_config
 from nihil_db.db import get_session, init_db
-from nihil_db.models import Host, Note, ScopeEntry, Service, Workspace
+from nihil_db.models import Host, Note, ScopeEntry, Service, Workspace, now_utc
 from nihil_db.validators import parse_ports, require_non_empty, validate_ip, validate_network, validate_port, validate_protocol
 
 
@@ -339,6 +339,7 @@ def upsert_service(
         service.state = state
     if banner:
         service.banner = banner
+    service.last_seen = now_utc()
     return service
 
 
@@ -388,6 +389,7 @@ def services_list(
     scope: bool | None = None,
     include_closed: bool = False,
     since=None,
+    not_seen_since=None,
 ) -> list[tuple[Service, str]]:
     """(service, host_ip) pairs of the active workspace, by IP then port.
 
@@ -409,6 +411,8 @@ def services_list(
             stmt = stmt.where(Service.state == "open")
         if since is not None:
             stmt = stmt.where(Service.created_at >= since)
+        if not_seen_since is not None:
+            stmt = stmt.where(func.coalesce(Service.last_seen, Service.created_at) < not_seen_since)
         if search:
             stmt = stmt.where(_contains_any(search, Service.name, Service.banner))
         rows = [(service, ip) for service, ip in session.execute(stmt).all()]
@@ -528,6 +532,7 @@ def upsert_note(
         session.add(note)
     else:
         note.data = data
+        note.last_seen = now_utc()
     note.severity = normalize_severity(severity)
     return note
 
@@ -576,6 +581,7 @@ def notes_list(
     ip: str | None = None,
     since=None,
     severity: str | None = None,
+    not_seen_since=None,
 ) -> list[tuple[Note, str, int | None, str | None]]:
     """(note, host_ip, port, protocol) rows; port/protocol are None for host-level notes.
 
@@ -607,6 +613,8 @@ def notes_list(
             stmt = stmt.where(Note.created_at >= since)
         if severity is not None:
             stmt = stmt.where(Note.severity.in_(SEVERITIES[SEVERITIES.index(level):]))
+        if not_seen_since is not None:
+            stmt = stmt.where(func.coalesce(Note.last_seen, Note.created_at) < not_seen_since)
         rows = [tuple(row) for row in session.execute(stmt).all()]
         for row in rows:
             session.expunge(row[0])

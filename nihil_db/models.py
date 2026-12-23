@@ -62,6 +62,8 @@ class Service(Base):
     state: Mapped[str] = mapped_column(String(16), default="open", nullable=False)
     banner: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    # Bumped by every import that finds it again: what a rescan no longer sees keeps an old value.
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=True)
 
     workspace: Mapped["Workspace"] = relationship(back_populates="services")
     host: Mapped["Host"] = relationship(back_populates="services")
@@ -81,6 +83,8 @@ class Note(Base):
     data: Mapped[str] = mapped_column(Text, nullable=False)
     severity: Mapped[str | None] = mapped_column(String(16), nullable=True)  # one of services.SEVERITIES
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    # Bumped by every import that finds it again: what a rescan no longer sees keeps an old value.
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=True)
 
     workspace: Mapped["Workspace"] = relationship(back_populates="notes")
     host: Mapped["Host"] = relationship(back_populates="notes")

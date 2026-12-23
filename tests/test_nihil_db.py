@@ -1248,3 +1248,35 @@ def test_note_severity(db_home, tmp_path):
     workspace_init("copy")
     import_workspace(exported)
     assert types(severity="critical") == ["nuclei.cve-x"]
+
+
+def test_not_seen_lists_what_a_rescan_missed(db_home, tmp_path):
+    from datetime import timedelta
+
+    from sqlalchemy import update
+
+    from nihil_db.db import get_session
+    from nihil_db.import_nmap import import_nmap_xml
+    from nihil_db.models import Note, Service, now_utc
+    from nihil_db.services import notes_list, services_list, workspace_init
+
+    def scan(ports):
+        xml = tmp_path / "scan.xml"
+        xml.write_text('<nmaprun><host><status state="up"/><address addr="10.0.0.5" addrtype="ipv4"/><ports>' + "".join(
+            f'<port protocol="tcp" portid="{p}"><state state="open"/><service name="svc{p}"/>'
+            f'<script id="banner" output="port {p}"/></port>' for p in ports) + "</ports></host></nmaprun>")
+        import_nmap_xml(str(xml))
+
+    workspace_init("ws")
+    scan([22, 80])
+    three_hours_ago = now_utc() - timedelta(hours=3)
+    with get_session(write=True) as session:
+        session.execute(update(Service).values(last_seen=three_hours_ago))
+        session.execute(update(Note).values(last_seen=three_hours_ago))
+        session.commit()
+    scan([22])  # the rescan no longer sees port 80
+
+    hour_ago = now_utc() - timedelta(hours=1)
+    assert [s.port for s, _ in services_list(not_seen_since=hour_ago)] == [80]
+    assert [port for _, _, port, _ in notes_list(not_seen_since=hour_ago)] == [80]
+    assert [s.port for s, _ in services_list()] == [22, 80]  # nothing is deleted
